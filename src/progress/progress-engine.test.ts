@@ -51,6 +51,13 @@ describe("evaluateProgress", () => {
     expect(p.status).toBe("STAGNATION");
   });
 
+  it("does not penalize old failures that did not recur this turn", () => {
+    const prev = stateWith(0, { repeated: true });
+    const next = stateWith(0, { repeated: true });
+    const p = evaluateProgress(prev, next);
+    expect(p.status).not.toBe("REGRESSION");
+  });
+
   it("marks loop when the same failure signature repeats", () => {
     const prev = stateWith(0, { repeated: true });
     const next = stateWith(0, { repeated: true });

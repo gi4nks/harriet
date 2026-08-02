@@ -255,58 +255,51 @@ export class Orchestrator {
             id: `f${state.failures.length}`, type: "IMPOSSIBLE", tool: proposal.tool,
             signature: "", reason: `unknown tool: ${proposal.tool}`, timestamp: new Date().toISOString(),
           });
-          const d = this.recovery.decide(state, state.progress);
-          if (d.type === "ESCALATE" || d.type === "ABORT") {
-            return { status: "ABORTED", state: this.withLiveBudgets(state), reason: d.reason };
-          }
-          if (d.type === "RECOVER") {
-            state = this.stateManager.enterRecovery(this.withLiveBudgets(state), d.reason);
-          }
-          continue;
-        }
-        if (metadata) {
-          const validation = validateSchema(proposal.args ?? {}, metadata.inputSchema);
-          if (!validation.ok) {
-            const d = this.recovery.handleValidationFailure(state, validation);
-            if (d.type === "REPAIR") {
-              recentTurns = [this.formatValidationFeedback(d.reason, validation)];
-              recoveryMode = "REPAIR";
-              continue;
+        } else {
+          if (metadata) {
+            const validation = validateSchema(proposal.args ?? {}, metadata.inputSchema);
+            if (!validation.ok) {
+              const d = this.recovery.handleValidationFailure(state, validation);
+              if (d.type === "REPAIR") {
+                recentTurns = [this.formatValidationFeedback(d.reason, validation)];
+                recoveryMode = "REPAIR";
+                continue;
+              }
+              if (d.type === "ESCALATE" || d.type === "ABORT") {
+                return { status: "ABORTED", state: this.withLiveBudgets(state), reason: d.reason };
+              }
+              return { status: "ABORTED", state: this.withLiveBudgets(state), reason: "validation failed" };
             }
-            if (d.type === "ESCALATE" || d.type === "ABORT") {
-              return { status: "ABORTED", state: this.withLiveBudgets(state), reason: d.reason };
-            }
-            return { status: "ABORTED", state: this.withLiveBudgets(state), reason: "validation failed" };
           }
-        }
-        try {
-          const executed = await this.executeTool(state, proposal.tool, proposal.args ?? {}, executor, metadata);
-          state = executed.state;
-          const outputValidation = this.validateToolOutput(proposal.tool, executed.result, metadata);
-          if (!outputValidation.ok) {
+          try {
+            const executed = await this.executeTool(state, proposal.tool, proposal.args ?? {}, executor, metadata);
+            state = executed.state;
+            const outputValidation = this.validateToolOutput(proposal.tool, executed.result, metadata);
+            if (!outputValidation.ok) {
+              state = this.stateManager.applyToolFailure(state, {
+                id: `f${state.failures.length}`,
+                type: "SEMANTIC",
+                tool: proposal.tool,
+                signature: proposal.tool,
+                reason: outputValidation.violations.map((v) => `${v.path}: ${v.message}`).join("; "),
+                timestamp: new Date().toISOString(),
+              });
+            } else {
+              state = this.stateManager.applyToolResult(state, {
+                tool: proposal.tool,
+                timestamp: new Date().toISOString(),
+                facts: this.buildToolFacts(proposal.tool, executed.result, metadata),
+              });
+              state = this.stateManager.recordAction(state, {
+                tool: proposal.tool, arguments: proposal.args ?? {}, signature: proposal.tool, timestamp: new Date().toISOString(),
+              });
+            }
+          } catch (err) {
             state = this.stateManager.applyToolFailure(state, {
-              id: `f${state.failures.length}`,
-              type: "SEMANTIC",
-              tool: proposal.tool,
-              signature: proposal.tool,
-              reason: outputValidation.violations.map((v) => `${v.path}: ${v.message}`).join("; "),
-              timestamp: new Date().toISOString(),
+              id: `f${state.failures.length}`, type: "TRANSIENT_ERROR", tool: proposal.tool,
+              signature: "", reason: err instanceof Error ? err.message : String(err), timestamp: new Date().toISOString(),
             });
-          } else {
-          state = this.stateManager.applyToolResult(state, {
-            tool: proposal.tool,
-            timestamp: new Date().toISOString(),
-            facts: this.buildToolFacts(proposal.tool, executed.result, metadata),
-          });
-          state = this.stateManager.recordAction(state, {
-            tool: proposal.tool, arguments: proposal.args ?? {}, signature: proposal.tool, timestamp: new Date().toISOString(),
-          });
           }
-        } catch (err) {
-          state = this.stateManager.applyToolFailure(state, {
-            id: `f${state.failures.length}`, type: "TRANSIENT_ERROR", tool: proposal.tool,
-            signature: "", reason: err instanceof Error ? err.message : String(err), timestamp: new Date().toISOString(),
-          });
         }
       }
 

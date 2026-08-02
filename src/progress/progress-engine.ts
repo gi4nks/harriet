@@ -58,8 +58,8 @@ function repetition(prev: ExecutionState, next: ExecutionState): number {
   return prevSigs.has(failureSignature(last)) ? 1 : 0;
 }
 
-function errorPenalty(next: ExecutionState): number {
-  return next.failures.length > 0 ? 0.5 : 0;
+function errorPenalty(prev: ExecutionState, next: ExecutionState): number {
+  return next.failures.length > prev.failures.length ? 0.5 : 0;
 }
 
 export function evaluateProgress(prev: ExecutionState, next: ExecutionState, opts: EvaluateOptions = {}): ProgressState {
@@ -67,11 +67,11 @@ export function evaluateProgress(prev: ExecutionState, next: ExecutionState, opt
   const deltaGoal = goalUtility(next) - goalUtility(prev);
   const ig = informationGain(prev, next, relevantFacts(next));
   const noveltyScore = novelty(prev, next);
-  const expectedScore = expectedProgress(next);
+  const expectedScore = ig > 0 ? expectedProgress(next) : 0;
   const constraintScore = constraintProgress(next);
   const regressionScore = regression(prev, next);
   const repetitionScore = repetition(prev, next);
-  const errorScore = errorPenalty(next);
+  const errorScore = errorPenalty(prev, next);
 
   const score =
     w.goal * deltaGoal +

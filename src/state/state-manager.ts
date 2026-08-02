@@ -92,7 +92,7 @@ export class StateManager {
     return this.transition(state, "RECOVERY_ENTERED", (s) => {
       s.recovery.level += 1;
       s.recovery.reason = reason;
-      s.recovery.attemptsRemaining -= 1;
+      s.recovery.attemptsRemaining = Math.max(0, s.recovery.attemptsRemaining - 1);
     });
   }
 }

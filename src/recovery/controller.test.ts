@@ -46,6 +46,17 @@ describe("RecoveryController", () => {
     if (d.type === "ESCALATE") expect(d.reason).toBe("loop detected: same failure signature repeated");
   });
 
+  it("recovers on regression if budget allows, escalating when exhausted", () => {
+    const c = controller();
+    const s = createInitialState("e1");
+    const d1 = c.decide(s, { status: "REGRESSION", score: -1, components: {} });
+    expect(d1.type).toBe("RECOVER");
+    expect(c.budgets.get().recoveryAttemptsRemaining).toBe(0);
+    const d2 = c.decide(s, { status: "REGRESSION", score: -1, components: {} });
+    expect(d2.type).toBe("ESCALATE");
+    if (d2.type === "ESCALATE") expect(d2.reason).toBe("recovery budget exhausted");
+  });
+
   it("rejects a policy violation", () => {
     const c = controller();
     const s = createInitialState("e1");

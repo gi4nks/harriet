@@ -31,8 +31,13 @@ export class RecoveryController {
       case "PROGRESS":
       case "NEUTRAL":
         return { type: "CONTINUE" };
-      case "REGRESSION":
-        return { type: "RECOVER", reason: "verified state regressed; preserve known facts" };
+      case "REGRESSION": {
+        if (this.budgets.get().recoveryAttemptsRemaining > 0) {
+          this.budgets.decrement("recovery");
+          return { type: "RECOVER", reason: "verified state regressed; preserve known facts" };
+        }
+        return { type: "ESCALATE", reason: "recovery budget exhausted" };
+      }
       case "STAGNATION":
       case "LOOP": {
         if (this.budgets.sameFailureExceeded()) {

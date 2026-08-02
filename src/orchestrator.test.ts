@@ -351,6 +351,79 @@ describe("Orchestrator", () => {
     expect(out.state.failures[0]?.type).toBe("SEMANTIC");
   });
 
+  it("recovers once from a transient failure without runaway recovery levels", async () => {
+    const o = makeOrchestrator(
+      [
+        async () => ({
+          type: "goal_spec",
+          spec: {
+            predicates: [
+              { id: "g1", weight: 1, op: "fact_verified", fact: "search_flights.flights" },
+            ],
+          },
+        }),
+        async () => ({ type: "tool_call", tool: "search_flights", args: { from: "SFO" } }),
+        async () => ({ type: "reply" }),
+        async () => ({ type: "reply" }),
+      ],
+      { budgets: { modelTurnsRemaining: 4 } },
+    );
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("ESCALATED");
+    expect(out.state.recovery.level).toBe(1);
+  });
+
+  it("escalates when the same successful tool call repeats without new information", async () => {
+    let llmCalls = 0;
+    const entityGoal: LlmProposal = {
+      type: "goal_spec",
+      spec: {
+        predicates: [
+          { id: "g1", weight: 1, op: "entity_found", entity: "search_flights", count: 2 },
+        ],
+      },
+    };
+    const sameCall = async () => ({ type: "tool_call" as const, tool: "search_flights", args: { from: "LAX" } });
+    const o = makeOrchestrator(
+      [async () => entityGoal, sameCall, sameCall, sameCall, sameCall, sameCall],
+      {
+        budgets: { modelTurnsRemaining: 10 },
+        onPlan: () => {
+          llmCalls += 1;
+        },
+      },
+    );
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("ESCALATED");
+    if (out.status === "ESCALATED") {
+      expect(out.intent).toEqual({ reason: "recovery budget exhausted" });
+    }
+    expect(llmCalls).toBeLessThan(10);
+  });
+
+  it("escalates through the loop breaker when unknown tool failures repeat", async () => {
+    const unknownCall = async () => ({ type: "tool_call" as const, tool: "unknown_tool", args: {} });
+    const o = makeOrchestrator(
+      [
+        async () => ({
+          type: "goal_spec",
+          spec: {
+            predicates: [
+              { id: "g1", weight: 1, op: "fact_verified", fact: "search_flights.flights" },
+            ],
+          },
+        }),
+        unknownCall, unknownCall, unknownCall, unknownCall, unknownCall,
+      ],
+      { budgets: { modelTurnsRemaining: 10, recoveryAttemptsRemaining: 5 } },
+    );
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("ESCALATED");
+    if (out.status === "ESCALATED") {
+      expect(out.intent).toEqual({ reason: "loop detected: same failure signature repeated" });
+    }
+  });
+
   it("satisfies entity_found goals from metadata-produced facts", async () => {
     const o = makeOrchestrator([
       async () => ({
