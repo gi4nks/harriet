@@ -7,8 +7,10 @@ import { evaluateProgress } from "./progress/progress-engine.js";
 import { BudgetManager } from "./recovery/budgets.js";
 import { RecoveryController } from "./recovery/controller.js";
 import { compileContext } from "./context/compiler.js";
-import { buildRecoveryContext } from "./recovery/directives.js";
+import { buildRecoveryContext, type RecoveryMode } from "./recovery/directives.js";
 import { TraceRecorder } from "./observability/trace.js";
+import { ToolMetadata } from "./tools/metadata.js";
+import { ValidationResult, validateSchema } from "./tools/validator.js";
 
 export interface LlmProposal {
   type: "tool_call" | "goal_spec" | "reply";
@@ -32,6 +34,7 @@ export interface OrchestratorDeps {
   tools: Map<string, (args: Record<string, unknown>) => Promise<Record<string, unknown>>>;
   budgets: BudgetState;
   compileCtx?: CompileContext;
+  toolMetadata: Map<string, ToolMetadata>;
 }
 
 function deepClone<T>(value: T): T {
@@ -69,15 +72,19 @@ export class Orchestrator {
     return next;
   }
 
-  private buildContext(state: ExecutionState): string {
+  private buildContext(state: ExecutionState, recentTurns: string[] = [], recoveryMode?: RecoveryMode): string {
     const recovery =
-      state.recovery.level > 0 || state.recovery.reason ? buildRecoveryContext(state, "RECOVERY") : undefined;
+      recoveryMode
+        ? buildRecoveryContext(state, recoveryMode)
+        : state.recovery.level > 0 || state.recovery.reason
+          ? buildRecoveryContext(state, "RECOVERY")
+          : undefined;
     const raw = compileContext({
       systemPolicy: DEFAULT_POLICY,
       stateProjection: JSON.stringify(state.facts),
       memory: [],
       recovery,
-      recentTurns: [],
+      recentTurns,
     });
     return raw.length > 0 ? raw : FALLBACK_CONTEXT;
   }
@@ -86,8 +93,108 @@ export class Orchestrator {
     return { ...state, budgets: { ...this.budgets.get() } };
   }
 
+  private formatValidationFeedback(reason: string, validation: ValidationResult): string {
+    const details = validation.violations.map(
+      (v) => `- ${v.path}: ${v.message} (expected ${v.expected}, actual ${v.actual})`,
+    );
+    return [
+      `repair required: ${reason}`,
+      ...details,
+    ].join("\n");
+  }
+
+  private getToolMetadata(name: string): ToolMetadata | undefined {
+    return this.deps.toolMetadata.get(name);
+  }
+
+  private getProducedValue(result: Record<string, unknown>, produce: string, tool: string): unknown {
+    const prefix = `${tool}.`;
+    const path = produce.startsWith(prefix) ? produce.slice(prefix.length) : produce;
+    if (!path) return result;
+    return path.split(".").reduce<unknown>((value, key) => {
+      if (typeof value !== "object" || value === null || !(key in value)) return undefined;
+      return (value as Record<string, unknown>)[key];
+    }, result);
+  }
+
+  private buildToolFacts(tool: string, result: Record<string, unknown>, metadata?: ToolMetadata): Record<string, ExecutionState["facts"][string]> {
+    if (!metadata || metadata.produces.length === 0) {
+      return {
+        [`${tool}.flights`]: {
+          value: result,
+          source: "TOOL",
+          confidence: "VERIFIED",
+          timestamp: new Date().toISOString(),
+          schemaPath: tool,
+        },
+      };
+    }
+    return Object.fromEntries(
+      metadata.produces.map((produce) => [
+        produce,
+        {
+          value: this.getProducedValue(result, produce, tool),
+          source: "TOOL",
+          confidence: "VERIFIED",
+          timestamp: new Date().toISOString(),
+          schemaPath: produce.split(".")[0] ?? produce,
+        },
+      ]),
+    );
+  }
+
+  private validateToolOutput(tool: string, result: Record<string, unknown>, metadata?: ToolMetadata): ValidationResult {
+    if (!metadata) return { ok: true, violations: [] };
+
+    const validation = validateSchema(result, metadata.outputSchema);
+    const violations = [...validation.violations];
+    for (const produce of metadata.produces) {
+      if (this.getProducedValue(result, produce, tool) === undefined) {
+        violations.push({
+          path: produce,
+          message: "missing produced field",
+          expected: produce,
+          actual: "undefined",
+        });
+      }
+    }
+    return { ok: violations.length === 0, violations };
+  }
+
+  private async executeTool(
+    state: ExecutionState,
+    tool: string,
+    args: Record<string, unknown>,
+    executor: (args: Record<string, unknown>) => Promise<Record<string, unknown>>,
+    metadata?: ToolMetadata,
+  ): Promise<{ state: ExecutionState; result: Record<string, unknown> }> {
+    const retryPolicy = metadata?.retryPolicy;
+    const maxAttempts = retryPolicy?.maxAttempts ?? 1;
+    let current = state;
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      if (this.budgets.get().toolCallsRemaining <= 0) break;
+      this.budgets.spendToolCall();
+      current = this.withLiveBudgets(current);
+      try {
+        const result = await executor(args);
+        return { state: current, result };
+      } catch (error) {
+        lastError = error;
+        if (attempt < maxAttempts - 1 && (retryPolicy?.backoffMs ?? 0) > 0) {
+          await new Promise((resolve) => setTimeout(resolve, retryPolicy?.backoffMs ?? 0));
+        }
+      }
+    }
+
+    throw lastError ?? new Error(`tool call budget exhausted: ${tool}`);
+  }
+
   async runTurn(input: Record<string, unknown>): Promise<RunOutcome> {
     let state = createInitialState("exec-1", this.deps.budgets);
+    let recentTurns: string[] = [];
+    let recoveryMode: RecoveryMode | undefined;
     state = this.stateManager.applyUserInput(state, Object.fromEntries(
       Object.entries(input).map(([k, v]) => [k, { value: v, source: "USER", confidence: "EXPLICIT" as const }]),
     ));
@@ -96,7 +203,9 @@ export class Orchestrator {
       this.budgets.spendTurn();
       state = this.withLiveBudgets(state);
       const prevState = deepClone(state);
-      const proposal = await this.deps.llm.plan(this.buildContext(state));
+      const proposal = await this.deps.llm.plan(this.buildContext(state, recentTurns, recoveryMode));
+      recentTurns = [];
+      recoveryMode = undefined;
       this.traces.record({
         executionId: state.executionId,
         phase: "LLM_PROPOSAL",
@@ -107,14 +216,24 @@ export class Orchestrator {
       if (proposal.type === "goal_spec" && proposal.spec) {
         const parsed = parseGoalSpec(proposal.spec);
         if ("predicates" in parsed) {
-          const ctx = this.deps.compileCtx ?? buildCompileContext([], Object.keys(state.facts));
+          const ctx = this.deps.compileCtx ?? buildCompileContext(
+            [...this.deps.toolMetadata.values()],
+            Object.keys(state.facts),
+          );
           const { predicates, errors } = compileGoalSpec(parsed, ctx);
           if (errors.length > 0) {
             const d = this.recovery.handleValidationFailure(state, {
               ok: false,
               violations: errors.map((e) => ({ path: e.path, message: e.message, expected: e.expected, actual: e.actual })),
             });
-            if (d.type === "REPAIR") continue;
+            if (d.type === "REPAIR") {
+              recentTurns = [this.formatValidationFeedback(d.reason, {
+                ok: false,
+                violations: errors.map((e) => ({ path: e.path, message: e.message, expected: e.expected, actual: e.actual })),
+              })];
+              recoveryMode = "REPAIR";
+              continue;
+            }
             return {
               status: "ABORTED",
               state: this.withLiveBudgets(state),
@@ -130,6 +249,7 @@ export class Orchestrator {
 
       if (proposal.type === "tool_call" && proposal.tool) {
         const executor = this.deps.tools.get(proposal.tool);
+        const metadata = this.getToolMetadata(proposal.tool);
         if (!executor) {
           state = this.stateManager.applyToolFailure(state, {
             id: `f${state.failures.length}`, type: "IMPOSSIBLE", tool: proposal.tool,
@@ -144,21 +264,44 @@ export class Orchestrator {
           }
           continue;
         }
-        this.budgets.spendToolCall();
-        state = this.withLiveBudgets(state);
+        if (metadata) {
+          const validation = validateSchema(proposal.args ?? {}, metadata.inputSchema);
+          if (!validation.ok) {
+            const d = this.recovery.handleValidationFailure(state, validation);
+            if (d.type === "REPAIR") {
+              recentTurns = [this.formatValidationFeedback(d.reason, validation)];
+              recoveryMode = "REPAIR";
+              continue;
+            }
+            if (d.type === "ESCALATE" || d.type === "ABORT") {
+              return { status: "ABORTED", state: this.withLiveBudgets(state), reason: d.reason };
+            }
+            return { status: "ABORTED", state: this.withLiveBudgets(state), reason: "validation failed" };
+          }
+        }
         try {
-          const result = await executor(proposal.args ?? {});
-          const factKey = `${proposal.tool}.flights`;
+          const executed = await this.executeTool(state, proposal.tool, proposal.args ?? {}, executor, metadata);
+          state = executed.state;
+          const outputValidation = this.validateToolOutput(proposal.tool, executed.result, metadata);
+          if (!outputValidation.ok) {
+            state = this.stateManager.applyToolFailure(state, {
+              id: `f${state.failures.length}`,
+              type: "SEMANTIC",
+              tool: proposal.tool,
+              signature: proposal.tool,
+              reason: outputValidation.violations.map((v) => `${v.path}: ${v.message}`).join("; "),
+              timestamp: new Date().toISOString(),
+            });
+          } else {
           state = this.stateManager.applyToolResult(state, {
             tool: proposal.tool,
             timestamp: new Date().toISOString(),
-            facts: {
-              [factKey]: { value: result, source: "TOOL", confidence: "VERIFIED", timestamp: new Date().toISOString(), schemaPath: proposal.tool },
-            },
+            facts: this.buildToolFacts(proposal.tool, executed.result, metadata),
           });
           state = this.stateManager.recordAction(state, {
             tool: proposal.tool, arguments: proposal.args ?? {}, signature: proposal.tool, timestamp: new Date().toISOString(),
           });
+          }
         } catch (err) {
           state = this.stateManager.applyToolFailure(state, {
             id: `f${state.failures.length}`, type: "TRANSIENT_ERROR", tool: proposal.tool,
@@ -169,6 +312,7 @@ export class Orchestrator {
 
       state = this.satisfyGoals(state);
       const progress = evaluateProgress(prevState, state);
+      if (progress.status === "LOOP") this.budgets.decrement("sameFailure");
       state = this.stateManager.recordProgress(state, progress);
       const decision = this.recovery.decide(state, progress);
 

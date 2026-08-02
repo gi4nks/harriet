@@ -20,24 +20,38 @@ type ProposalFn = () => Promise<LlmProposal>;
 interface MakeOpts {
   budgets?: Partial<BudgetState>;
   compileCtx?: boolean;
+  toolMetadata?: ToolMetadata[];
+  tools?: Map<string, (args: Record<string, unknown>) => Promise<Record<string, unknown>>>;
+  onPlan?: (context: string) => void;
 }
 
 function makeOrchestrator(proposals: ProposalFn[], opts: MakeOpts = {}) {
   const log = new EventLog();
   const llm = {
-    plan: async () => {
+    plan: async (context: string) => {
+      opts.onPlan?.(context);
       const p = proposals.shift();
       if (!p) throw new Error("no more proposals");
       return p();
     },
   };
-  const tools = new Map<string, (args: Record<string, unknown>) => Promise<Record<string, unknown>>>();
-  tools.set("search_flights", async (args) => {
-    if (!args.from || args.from !== "LAX") throw new Error("bad args");
-    return { flights: [{ number: "AA1" }] };
-  });
-  const compileCtx = opts.compileCtx === false ? undefined : buildCompileContext([flightTool], ["destination"]);
-  return new Orchestrator({ llm, log, tools, budgets: { ...EMPTY_BUDGET, ...opts.budgets }, compileCtx });
+  const tools = opts.tools ?? new Map<string, (args: Record<string, unknown>) => Promise<Record<string, unknown>>>();
+  if (!opts.tools) {
+    tools.set("search_flights", async (args) => {
+      if (!args.from || args.from !== "LAX") throw new Error("bad args");
+      return { flights: [{ number: "AA1" }] };
+    });
+  }
+  const toolMetadata = opts.toolMetadata ?? [flightTool];
+  const compileCtx = opts.compileCtx === false ? undefined : buildCompileContext(toolMetadata, ["destination"]);
+  return new Orchestrator({
+    llm,
+    log,
+    tools,
+    budgets: { ...EMPTY_BUDGET, ...opts.budgets },
+    compileCtx,
+    toolMetadata: new Map(toolMetadata.map((meta) => [meta.name, meta])),
+  } as never);
 }
 
 describe("Orchestrator", () => {
@@ -114,5 +128,243 @@ describe("Orchestrator", () => {
     expect(out.status).toBe("ESCALATED");
     expect(out.state.recovery.level).toBeGreaterThan(0);
     expect(out.state.recovery.reason).toBe("verified state regressed; preserve known facts");
+  });
+
+  it("aborts invalid tool args before executor execution", async () => {
+    let called = 0;
+    const o = makeOrchestrator(
+      [
+        async () => ({
+          type: "goal_spec",
+          spec: {
+            predicates: [
+              { id: "g1", weight: 1, op: "fact_verified", fact: "search_flights.flights" },
+            ],
+          },
+        }),
+        async () => ({ type: "tool_call", tool: "search_flights", args: { from: 123 } }),
+      ],
+      {
+        budgets: { repairAttemptsRemaining: 0 },
+        toolMetadata: [{
+          ...flightTool,
+          inputSchema: {
+            type: "object",
+            required: ["from"],
+            properties: { from: { type: "string" } },
+            additionalProperties: false,
+          },
+        }],
+        tools: new Map([
+          ["search_flights", async () => {
+            called += 1;
+            return { flights: [{ number: "AA1" }] };
+          }],
+        ]),
+      },
+    );
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("ABORTED");
+    expect(called).toBe(0);
+    if (out.status === "ABORTED") {
+      expect(out.reason).toBe("repair budget exhausted");
+      expect(out.state.failures).toHaveLength(0);
+    }
+  });
+
+  it("maps tool outputs using metadata produces keys", async () => {
+    const weatherTool: ToolMetadata = {
+      name: "lookup_weather",
+      inputSchema: {},
+      outputSchema: {},
+      produces: ["lookup_weather.forecast"],
+      enables: [],
+      idempotent: true,
+      policyTags: [],
+    };
+    const o = makeOrchestrator(
+      [
+        async () => ({
+          type: "goal_spec",
+          spec: {
+            predicates: [
+              { id: "g1", weight: 1, op: "fact_verified", fact: "lookup_weather.forecast" },
+            ],
+          },
+        }),
+        async () => ({ type: "tool_call", tool: "lookup_weather", args: {} }),
+      ],
+      {
+        toolMetadata: [weatherTool],
+        tools: new Map([
+          ["lookup_weather", async () => ({ forecast: "sunny" })],
+        ]),
+      },
+    );
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("DONE");
+    if (out.status === "DONE") {
+      expect(out.state.facts["lookup_weather.forecast"]?.value).toBe("sunny");
+    }
+  });
+
+  it("builds compile context from tool metadata when compileCtx is omitted", async () => {
+    const o = makeOrchestrator(
+      [
+        async () => ({
+          type: "goal_spec",
+          spec: {
+            predicates: [
+              { id: "g1", weight: 1, op: "fact_verified", fact: "search_flights.flights" },
+            ],
+          },
+        }),
+        async () => ({ type: "tool_call", tool: "search_flights", args: { from: "LAX" } }),
+      ],
+      { compileCtx: false, toolMetadata: [flightTool] },
+    );
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("DONE");
+  });
+
+  it("retries transient tool failures without spending an extra llm turn", async () => {
+    let attempts = 0;
+    let llmCalls = 0;
+    const o = makeOrchestrator(
+      [
+        async () => ({
+          type: "goal_spec",
+          spec: {
+            predicates: [
+              { id: "g1", weight: 1, op: "fact_verified", fact: "search_flights.flights" },
+            ],
+          },
+        }),
+        async () => ({ type: "tool_call", tool: "search_flights", args: { from: "LAX" } }),
+      ],
+      {
+        onPlan: () => {
+          llmCalls += 1;
+        },
+        toolMetadata: [{
+          ...flightTool,
+          inputSchema: {
+            type: "object",
+            required: ["from"],
+            properties: { from: { type: "string" } },
+            additionalProperties: false,
+          },
+          retryPolicy: { maxAttempts: 2, backoffMs: 0 },
+        }],
+        tools: new Map([
+          ["search_flights", async () => {
+            attempts += 1;
+            if (attempts === 1) throw new Error("503");
+            return { flights: [{ number: "AA1" }] };
+          }],
+        ]),
+      },
+    );
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("DONE");
+    expect(attempts).toBe(2);
+    expect(llmCalls).toBe(2);
+    if (out.status === "DONE") {
+      expect(out.state.budgets.modelTurnsRemaining).toBe(18);
+    }
+  });
+
+  it("feeds validation feedback into the next repair turn", async () => {
+    const contexts: string[] = [];
+    const o = makeOrchestrator(
+      [
+        async () => ({
+          type: "goal_spec",
+          spec: {
+            predicates: [
+              { id: "g1", weight: 1, op: "fact_verified", fact: "search_flights.flights" },
+            ],
+          },
+        }),
+        async () => ({ type: "tool_call", tool: "search_flights", args: { from: 123 } }),
+        async () => ({ type: "tool_call", tool: "search_flights", args: { from: "LAX" } }),
+      ],
+      {
+        onPlan: (context) => {
+          contexts.push(context);
+        },
+        toolMetadata: [{
+          ...flightTool,
+          inputSchema: {
+            type: "object",
+            required: ["from"],
+            properties: { from: { type: "string" } },
+            additionalProperties: false,
+          },
+        }],
+      },
+    );
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("DONE");
+    expect(contexts[2]).toContain("type mismatch");
+  });
+
+  it("rejects malformed tool outputs instead of marking them verified", async () => {
+    const weatherTool: ToolMetadata = {
+      name: "lookup_weather",
+      inputSchema: {},
+      outputSchema: {
+        type: "object",
+        required: ["forecast"],
+        properties: { forecast: { type: "string" } },
+        additionalProperties: false,
+      },
+      produces: ["lookup_weather.forecast"],
+      enables: [],
+      idempotent: true,
+      policyTags: [],
+    };
+    const o = makeOrchestrator(
+      [
+        async () => ({
+          type: "goal_spec",
+          spec: {
+            predicates: [
+              { id: "g1", weight: 1, op: "fact_verified", fact: "lookup_weather.forecast" },
+            ],
+          },
+        }),
+        async () => ({ type: "tool_call", tool: "lookup_weather", args: {} }),
+        async () => ({ type: "reply" }),
+      ],
+      {
+        budgets: { modelTurnsRemaining: 3 },
+        toolMetadata: [weatherTool],
+        tools: new Map([
+          ["lookup_weather", async () => ({ weather: "sunny" })],
+        ]),
+      },
+    );
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("ESCALATED");
+    expect(out.state.satisfiedGoals).toHaveLength(0);
+    expect(out.state.failures[0]?.type).toBe("SEMANTIC");
+  });
+
+  it("satisfies entity_found goals from metadata-produced facts", async () => {
+    const o = makeOrchestrator([
+      async () => ({
+        type: "goal_spec",
+        spec: {
+          predicates: [
+            { id: "g1", weight: 1, op: "entity_found", entity: "search_flights", count: 1 },
+          ],
+        },
+      }),
+      async () => ({ type: "tool_call", tool: "search_flights", args: { from: "LAX" } }),
+    ]);
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("DONE");
+    expect(out.state.satisfiedGoals).toContain("g1");
   });
 });

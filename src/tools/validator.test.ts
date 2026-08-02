@@ -30,4 +30,10 @@ describe("validateSchema", () => {
     expect(r.violations.some((v) => v.path === "from")).toBe(true);
     expect(r.violations.some((v) => v.path === "pax")).toBe(true);
   });
+
+  it("rejects arrays when schema expects an object", () => {
+    const r = validateSchema([], schema);
+    expect(r.ok).toBe(false);
+    expect(r.violations[0]?.message).toBe("type mismatch");
+  });
 });

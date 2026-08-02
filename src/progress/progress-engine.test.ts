@@ -41,4 +41,21 @@ describe("evaluateProgress", () => {
     expect(p.status).toBe("NEUTRAL");
     expect(Math.abs(p.score)).toBeLessThan(0.05);
   });
+
+  it("marks stagnation when the same strategy repeats without progress", () => {
+    const prev = stateWith(0.5);
+    const next = stateWith(0.5);
+    prev.lastAction = { tool: "search_flights", arguments: {}, signature: "search_flights", timestamp: "t0" };
+    next.lastAction = { tool: "search_flights", arguments: {}, signature: "search_flights", timestamp: "t1" };
+    const p = evaluateProgress(prev, next);
+    expect(p.status).toBe("STAGNATION");
+  });
+
+  it("marks loop when the same failure signature repeats", () => {
+    const prev = stateWith(0, { repeated: true });
+    const next = stateWith(0, { repeated: true });
+    next.failures.push({ id: "f2", type: "SEMANTIC", tool: "t", signature: "x", reason: "r", timestamp: "t1" });
+    const p = evaluateProgress(prev, next);
+    expect(p.status).toBe("LOOP");
+  });
 });

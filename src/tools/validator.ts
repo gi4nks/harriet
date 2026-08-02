@@ -15,7 +15,7 @@ function matchesType(value: unknown, type: string): boolean {
     case "string": return typeof value === "string";
     case "number": return typeof value === "number";
     case "boolean": return typeof value === "boolean";
-    case "object": return typeof value === "object" && value !== null;
+    case "object": return typeof value === "object" && value !== null && !Array.isArray(value);
     case "array": return Array.isArray(value);
     case "integer": return typeof value === "number" && Number.isInteger(value);
     default: return true;

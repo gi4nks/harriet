@@ -22,6 +22,18 @@ const orchestrator = new Orchestrator({
   llm: myLlmAdapter,
   log: new EventLog(),
   tools: new Map([["search_flights", myExecutor]]),
+  toolMetadata: new Map([[
+    "search_flights",
+    {
+      name: "search_flights",
+      inputSchema: { type: "object", required: ["from"], properties: { from: { type: "string" } } },
+      outputSchema: { type: "object", required: ["flights"], properties: { flights: { type: "array" } } },
+      produces: ["search_flights.flights"],
+      enables: [],
+      idempotent: true,
+      policyTags: [],
+    },
+  ]]),
   budgets: EMPTY_BUDGET,
 });
 const outcome = await orchestrator.runTurn({ destination: "LAX" });

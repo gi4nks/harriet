@@ -66,19 +66,38 @@ export function evaluateProgress(prev: ExecutionState, next: ExecutionState, opt
   const w = { ...DEFAULT_WEIGHTS, ...opts.weights };
   const deltaGoal = goalUtility(next) - goalUtility(prev);
   const ig = informationGain(prev, next, relevantFacts(next));
+  const noveltyScore = novelty(prev, next);
+  const expectedScore = expectedProgress(next);
+  const constraintScore = constraintProgress(next);
+  const regressionScore = regression(prev, next);
+  const repetitionScore = repetition(prev, next);
+  const errorScore = errorPenalty(next);
 
   const score =
     w.goal * deltaGoal +
     w.info * ig +
-    w.novelty * novelty(prev, next) +
-    w.expected * expectedProgress(next) +
-    w.constraint * constraintProgress(next) -
-    w.regression * regression(prev, next) -
-    w.repetition * repetition(prev, next) -
-    w.error * errorPenalty(next);
+    w.novelty * noveltyScore +
+    w.expected * expectedScore +
+    w.constraint * constraintScore -
+    w.regression * regressionScore -
+    w.repetition * repetitionScore -
+    w.error * errorScore;
 
   let status: ProgressStatus;
-  if (score >= 0.3) status = "STRONG_PROGRESS";
+  if (repetitionScore > 0) status = "LOOP";
+  else if (
+    score > -0.05 &&
+    score < 0.05 &&
+    deltaGoal === 0 &&
+    ig === 0 &&
+    noveltyScore === 0 &&
+    expectedScore === 0 &&
+    regressionScore === 0 &&
+    errorScore === 0 &&
+    prev.lastAction?.signature === next.lastAction?.signature &&
+    !!next.lastAction
+  ) status = "STAGNATION";
+  else if (score >= 0.3) status = "STRONG_PROGRESS";
   else if (score >= 0.05) status = "PROGRESS";
   else if (score > -0.05) status = "NEUTRAL";
   else status = "REGRESSION";
@@ -87,9 +106,9 @@ export function evaluateProgress(prev: ExecutionState, next: ExecutionState, opt
     status,
     score,
     components: {
-      goal: deltaGoal, info: ig, novelty: novelty(prev, next),
-      expected: expectedProgress(next), constraint: constraintProgress(next),
-      regression: regression(prev, next), repetition: repetition(prev, next), error: errorPenalty(next),
+      goal: deltaGoal, info: ig, novelty: noveltyScore,
+      expected: expectedScore, constraint: constraintScore,
+      regression: regressionScore, repetition: repetitionScore, error: errorScore,
     },
   };
 }
