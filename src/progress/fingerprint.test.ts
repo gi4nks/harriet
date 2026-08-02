@@ -35,6 +35,38 @@ describe("newVerifiedFacts", () => {
   });
 });
 
+describe("fingerprint type-distinctness", () => {
+  it("distinguishes number from string", () => {
+    const num = fingerprintFact({ value: { a: 1 }, source: "TOOL", confidence: "VERIFIED", timestamp: "t0", schemaPath: "x" });
+    const str = fingerprintFact({ value: { a: "1" }, source: "TOOL", confidence: "VERIFIED", timestamp: "t0", schemaPath: "x" });
+    expect(num).not.toBe(str);
+  });
+
+  it("distinguishes boolean from string", () => {
+    const bool = fingerprintFact({ value: { a: true }, source: "TOOL", confidence: "VERIFIED", timestamp: "t0", schemaPath: "x" });
+    const str = fingerprintFact({ value: { a: "true" }, source: "TOOL", confidence: "VERIFIED", timestamp: "t0", schemaPath: "x" });
+    expect(bool).not.toBe(str);
+  });
+
+  it("distinguishes null from string null", () => {
+    const nil = fingerprintFact({ value: { a: null }, source: "TOOL", confidence: "VERIFIED", timestamp: "t0", schemaPath: "x" });
+    const str = fingerprintFact({ value: { a: "null" }, source: "TOOL", confidence: "VERIFIED", timestamp: "t0", schemaPath: "x" });
+    expect(nil).not.toBe(str);
+  });
+
+  it("remains key-order insensitive", () => {
+    const ab = fingerprintFact({ value: { a: 1, b: 2 }, source: "TOOL", confidence: "VERIFIED", timestamp: "t0", schemaPath: "x" });
+    const ba = fingerprintFact({ value: { b: 2, a: 1 }, source: "TOOL", confidence: "VERIFIED", timestamp: "t0", schemaPath: "x" });
+    expect(ab).toBe(ba);
+  });
+
+  it("still collapses genuinely identical facts", () => {
+    const a = fingerprintFact({ value: { a: 1 }, source: "TOOL", confidence: "VERIFIED", timestamp: "t0", schemaPath: "x" });
+    const b = fingerprintFact({ value: { a: 1 }, source: "TOOL", confidence: "VERIFIED", timestamp: "t1", schemaPath: "x" });
+    expect(a).toBe(b);
+  });
+});
+
 describe("relevantFacts", () => {
   it("collects schemaPaths referenced by goal predicates", () => {
     const s = createInitialState("e1");

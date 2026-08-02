@@ -2,7 +2,10 @@ import { ExecutionState, Fact } from "../types.js";
 
 function stableStringify(value: unknown): string {
   if (value === null) return "null";
-  if (typeof value !== "object") return String(value);
+  if (typeof value !== "object") {
+    if (typeof value === "string") return JSON.stringify(value);
+    return String(value);
+  }
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
   const entries = Object.keys(value as object).sort().map((k) => `${k}:${stableStringify((value as Record<string, unknown>)[k])}`);
   return `{${entries.join(",")}}`;
