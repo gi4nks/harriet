@@ -28,6 +28,24 @@ describe("RecoveryController", () => {
     expect(c.budgets.get().recoveryAttemptsRemaining).toBe(0);
   });
 
+  it("escalates when recovery budget is exhausted", () => {
+    const c = controller();
+    const s = createInitialState("e1");
+    expect(c.decide(s, { status: "STAGNATION", score: 0, components: {} }).type).toBe("RECOVER");
+    const d = c.decide(s, { status: "STAGNATION", score: 0, components: {} });
+    expect(d.type).toBe("ESCALATE");
+    if (d.type === "ESCALATE") expect(d.reason).toBe("recovery budget exhausted");
+  });
+
+  it("escalates when the same failure signature repeats past the limit", () => {
+    const c = controller();
+    const s = createInitialState("e1");
+    for (let i = 0; i < 3; i++) c.budgets.decrement("sameFailure");
+    const d = c.decide(s, { status: "LOOP", score: 0, components: {} });
+    expect(d.type).toBe("ESCALATE");
+    if (d.type === "ESCALATE") expect(d.reason).toBe("loop detected: same failure signature repeated");
+  });
+
   it("rejects a policy violation", () => {
     const c = controller();
     const s = createInitialState("e1");
