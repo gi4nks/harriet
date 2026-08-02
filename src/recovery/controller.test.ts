@@ -1,0 +1,51 @@
+import { describe, it, expect } from "vitest";
+import { createInitialState } from "../types.js";
+import { BudgetManager } from "./budgets.js";
+import { RecoveryController } from "./controller.js";
+import { buildRecoveryContext } from "./directives.js";
+
+function controller(sameFailureLimit = 3) {
+  const budgets = new BudgetManager({
+    modelTurnsRemaining: 5, toolCallsRemaining: 5, repairAttemptsRemaining: 2,
+    recoveryAttemptsRemaining: 1, maxWallTimeMs: 1000, estimatedCostRemaining: 100, sameFailureLimit,
+  });
+  return new RecoveryController(budgets);
+}
+
+describe("RecoveryController", () => {
+  it("continues on progress", () => {
+    const c = controller();
+    const s = createInitialState("e1");
+    const d = c.decide(s, { status: "PROGRESS", score: 0.1, components: {} });
+    expect(d.type).toBe("CONTINUE");
+  });
+
+  it("recovers on stagnation if budget allows", () => {
+    const c = controller();
+    const s = createInitialState("e1");
+    const d = c.decide(s, { status: "STAGNATION", score: 0, components: {} });
+    expect(d.type).toBe("RECOVER");
+    expect(c.budgets.get().recoveryAttemptsRemaining).toBe(0);
+  });
+
+  it("rejects a policy violation", () => {
+    const c = controller();
+    const s = createInitialState("e1");
+    const d = c.handleValidationFailure(s, {
+      ok: false,
+      violations: [{ path: "x", message: "disallowed", expected: "no", actual: "x" }],
+    });
+    expect(d.type).toBe("REPAIR");
+  });
+});
+
+describe("buildRecoveryContext", () => {
+  it("projects minimal state into a REPAIR context", () => {
+    const s = createInitialState("e1");
+    s.facts.destination = { value: "LAX", source: "USER", confidence: "EXPLICIT", timestamp: "t0" };
+    const ctx = buildRecoveryContext(s, "REPAIR");
+    expect(ctx.mode).toBe("REPAIR");
+    expect(ctx.currentState.facts.destination).toBe("LAX");
+    expect(ctx.directives.length).toBeGreaterThan(0);
+  });
+});
