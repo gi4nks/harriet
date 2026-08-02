@@ -139,6 +139,9 @@ export class Orchestrator {
           if (d.type === "ESCALATE" || d.type === "ABORT") {
             return { status: "ABORTED", state: this.withLiveBudgets(state), reason: d.reason };
           }
+          if (d.type === "RECOVER") {
+            state = this.stateManager.enterRecovery(this.withLiveBudgets(state), d.reason);
+          }
           continue;
         }
         this.budgets.spendToolCall();
