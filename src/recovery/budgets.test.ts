@@ -1,0 +1,26 @@
+import { describe, it, expect } from "vitest";
+import { EMPTY_BUDGET } from "../types.js";
+import { BudgetManager } from "./budgets.js";
+
+describe("BudgetManager", () => {
+  it("spends turn and tool call budgets", () => {
+    const b = new BudgetManager({ ...EMPTY_BUDGET, modelTurnsRemaining: 2, toolCallsRemaining: 3 });
+    b.spendTurn();
+    b.spendToolCall();
+    expect(b.get().modelTurnsRemaining).toBe(1);
+    expect(b.get().toolCallsRemaining).toBe(2);
+    expect(b.hasCapacity()).toBe(true);
+  });
+
+  it("reports no capacity when model turns run out", () => {
+    const b = new BudgetManager({ ...EMPTY_BUDGET, modelTurnsRemaining: 1 });
+    b.spendTurn();
+    expect(b.hasCapacity()).toBe(false);
+  });
+
+  it("short-circuits on repeated failures even with budget remaining", () => {
+    const b = new BudgetManager({ ...EMPTY_BUDGET, modelTurnsRemaining: 10, sameFailureLimit: 3 });
+    for (let i = 0; i < 3; i++) b.decrement("sameFailure");
+    expect(b.sameFailureExceeded()).toBe(true);
+  });
+});
