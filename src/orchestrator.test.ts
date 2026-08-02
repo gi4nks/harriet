@@ -90,6 +90,29 @@ describe("Orchestrator", () => {
     expect(out.status).toBe("ESCALATED");
     if (out.status === "ESCALATED") {
       expect(out.intent).toEqual({ reason: "budget exhausted" });
+      expect(out.state.budgets.modelTurnsRemaining).toBe(0);
     }
+  });
+
+  it("enters recovery after regression before later escalation", async () => {
+    const o = makeOrchestrator(
+      [
+        async () => ({
+          type: "goal_spec",
+          spec: {
+            predicates: [
+              { id: "g1", weight: 1, op: "fact_verified", fact: "search_flights.flights" },
+            ],
+          },
+        }),
+        async () => ({ type: "tool_call", tool: "search_flights", args: { from: "SFO" } }),
+        async () => ({ type: "reply" }),
+      ],
+      { budgets: { modelTurnsRemaining: 3 } },
+    );
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("ESCALATED");
+    expect(out.state.recovery.level).toBeGreaterThan(0);
+    expect(out.state.recovery.reason).toBe("verified state regressed; preserve known facts");
   });
 });

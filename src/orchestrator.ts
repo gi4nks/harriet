@@ -7,6 +7,7 @@ import { evaluateProgress } from "./progress/progress-engine.js";
 import { BudgetManager } from "./recovery/budgets.js";
 import { RecoveryController } from "./recovery/controller.js";
 import { compileContext } from "./context/compiler.js";
+import { buildRecoveryContext } from "./recovery/directives.js";
 import { TraceRecorder } from "./observability/trace.js";
 
 export interface LlmProposal {
@@ -69,14 +70,20 @@ export class Orchestrator {
   }
 
   private buildContext(state: ExecutionState): string {
+    const recovery =
+      state.recovery.level > 0 || state.recovery.reason ? buildRecoveryContext(state, "RECOVERY") : undefined;
     const raw = compileContext({
       systemPolicy: DEFAULT_POLICY,
       stateProjection: JSON.stringify(state.facts),
       memory: [],
-      recovery: undefined,
+      recovery,
       recentTurns: [],
     });
     return raw.length > 0 ? raw : FALLBACK_CONTEXT;
+  }
+
+  private withLiveBudgets(state: ExecutionState): ExecutionState {
+    return { ...state, budgets: { ...this.budgets.get() } };
   }
 
   async runTurn(input: Record<string, unknown>): Promise<RunOutcome> {
@@ -87,6 +94,8 @@ export class Orchestrator {
 
     while (this.budgets.hasCapacity()) {
       this.budgets.spendTurn();
+      state = this.withLiveBudgets(state);
+      const prevState = deepClone(state);
       const proposal = await this.deps.llm.plan(this.buildContext(state));
       this.traces.record({
         executionId: state.executionId,
@@ -106,13 +115,17 @@ export class Orchestrator {
               violations: errors.map((e) => ({ path: e.path, message: e.message, expected: e.expected, actual: e.actual })),
             });
             if (d.type === "REPAIR") continue;
-            return { status: "ABORTED", state, reason: d.type === "ESCALATE" ? d.reason : "validation failed" };
+            return {
+              status: "ABORTED",
+              state: this.withLiveBudgets(state),
+              reason: d.type === "ESCALATE" ? d.reason : "validation failed",
+            };
           }
           const goal: GoalState = { predicates, utility: 0, specId: "spec-1" };
           state = this.stateManager.setGoal(state, goal);
           continue;
         }
-        return { status: "ABORTED", state, reason: "invalid goal spec" };
+        return { status: "ABORTED", state: this.withLiveBudgets(state), reason: "invalid goal spec" };
       }
 
       if (proposal.type === "tool_call" && proposal.tool) {
@@ -123,10 +136,13 @@ export class Orchestrator {
             signature: "", reason: `unknown tool: ${proposal.tool}`, timestamp: new Date().toISOString(),
           });
           const d = this.recovery.decide(state, state.progress);
-          if (d.type === "ESCALATE" || d.type === "ABORT") return { status: "ABORTED", state, reason: d.reason };
+          if (d.type === "ESCALATE" || d.type === "ABORT") {
+            return { status: "ABORTED", state: this.withLiveBudgets(state), reason: d.reason };
+          }
           continue;
         }
         this.budgets.spendToolCall();
+        state = this.withLiveBudgets(state);
         try {
           const result = await executor(proposal.args ?? {});
           const factKey = `${proposal.tool}.flights`;
@@ -149,16 +165,23 @@ export class Orchestrator {
       }
 
       state = this.satisfyGoals(state);
-      const prev = deepClone(state);
-      const progress = evaluateProgress(prev, state);
+      const progress = evaluateProgress(prevState, state);
       state = this.stateManager.recordProgress(state, progress);
       const decision = this.recovery.decide(state, progress);
 
-      if (decision.type === "DONE") return { status: "DONE", state };
-      if (decision.type === "ESCALATE") return { status: "ESCALATED", state, intent: { reason: decision.reason } };
-      if (decision.type === "ABORT") return { status: "ABORTED", state, reason: decision.reason };
+      if (decision.type === "DONE") return { status: "DONE", state: this.withLiveBudgets(state) };
+      if (decision.type === "ESCALATE") {
+        return { status: "ESCALATED", state: this.withLiveBudgets(state), intent: { reason: decision.reason } };
+      }
+      if (decision.type === "ABORT") {
+        return { status: "ABORTED", state: this.withLiveBudgets(state), reason: decision.reason };
+      }
+      if (decision.type === "RECOVER") {
+        state = this.stateManager.enterRecovery(this.withLiveBudgets(state), decision.reason);
+        continue;
+      }
     }
 
-    return { status: "ESCALATED", state, intent: { reason: "budget exhausted" } };
+    return { status: "ESCALATED", state: this.withLiveBudgets(state), intent: { reason: "budget exhausted" } };
   }
 }
