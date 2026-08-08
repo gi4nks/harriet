@@ -1,6 +1,7 @@
 export type UserRequestType = "QUESTION" | "FORM" | "CONFIRMATION";
 export type EscalationReason =
-  | "MISSING_INFORMATION" | "CONSTRAINT_CONFLICT" | "AMBIGUITY" | "ACTION_CONFIRMATION";
+  | "MISSING_INFORMATION" | "CONSTRAINT_CONFLICT" | "AMBIGUITY" | "ACTION_CONFIRMATION"
+  | "BUDGET_EXHAUSTED" | "LOOP" | "IMPOSSIBLE" | "NO_ACTION";
 
 export interface Field {
   id: string;

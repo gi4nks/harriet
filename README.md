@@ -8,10 +8,13 @@ Deterministic execution control plane for production LLM agents.
 - LLM-proposed `GoalSpec` compiled into pure boolean predicates.
 - Deterministic progress engine (`P_t`): goal delta, information gain, novelty, expected progress, regression, repetition, error.
 - Budgeted recovery state machine with loop breaker.
-- Structured `UserRequestIntent` escalation.
+- Structured `UserRequestIntent` escalation (including terminal intents: `BUDGET_EXHAUSTED`, `LOOP`, `IMPOSSIBLE`, `NO_ACTION`).
+- Enforced budgets: model turns, tool calls, repair/recovery attempts, wall-clock deadline (loop + per-tool-call), nominal cost accounting, same-failure limit.
+- Fact-bound constraints with harness auto-satisfaction (`constraint_satisfied` DSL operator fully wired).
 - Token-budgeted context compiler.
 - Memory classes + retention scoring.
-- Trace recorder + replay for regression testing without the LLM.
+- Trace recorder + replay for regression testing without the LLM; full phase-level tracing in the loop.
+- Zero-dependency oMLX LLM adapter (`src/llm/omlx.ts`) for the self-hosted server on `localhost:8010/v1`.
 
 ## Usage
 

@@ -39,3 +39,34 @@ export function validateUserResponse(intent: UserRequestIntent, response: Record
   };
   return validateSchema(response, schema);
 }
+
+// ── Terminal escalations (recovery controller → structured intent) ──────────
+
+export function fromBudgetExhaustion(purpose: string): UserRequestIntent {
+  return { type: "QUESTION", reason: "BUDGET_EXHAUSTED", purpose, knownValues: {}, blocking: true };
+}
+
+export function fromLoop(purpose: string): UserRequestIntent {
+  return { type: "QUESTION", reason: "LOOP", purpose, knownValues: {}, blocking: true };
+}
+
+export function fromImpossible(purpose: string): UserRequestIntent {
+  return { type: "QUESTION", reason: "IMPOSSIBLE", purpose, knownValues: {}, blocking: true };
+}
+
+export function fromNoAction(purpose: string): UserRequestIntent {
+  return { type: "QUESTION", reason: "NO_ACTION", purpose, knownValues: {}, blocking: true };
+}
+
+/**
+ * Maps a RecoveryController ESCALATE reason to a structured UserRequestIntent.
+ * Order matters: loop reasons are checked before generic budget reasons.
+ */
+export function fromRecoveryReason(reason: string): UserRequestIntent {
+  if (reason.toLowerCase().includes("loop")) return fromLoop(reason);
+  if (reason.toLowerCase().includes("budget")) return fromBudgetExhaustion(reason);
+  if (reason.toLowerCase().includes("impossible") || reason.toLowerCase().includes("no compliant")) {
+    return fromImpossible(reason);
+  }
+  return fromAmbiguity(reason, {});
+}

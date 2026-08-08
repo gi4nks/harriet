@@ -19,15 +19,24 @@ export class BudgetManager {
   }
 
   hasCapacity(): boolean {
-    return this.state.modelTurnsRemaining > 0 && this.state.toolCallsRemaining > 0 && this.state.maxWallTimeMs > 0;
+    return (
+      this.state.modelTurnsRemaining > 0 &&
+      this.state.toolCallsRemaining > 0 &&
+      this.state.maxWallTimeMs > 0 &&
+      this.state.estimatedCostRemaining > 0
+    );
   }
 
   spendTurn(): void {
     this.state.modelTurnsRemaining -= 1;
+    // Nominal cost accounting (1 unit per LLM turn) until a real pricing model exists.
+    this.state.estimatedCostRemaining = Math.max(0, this.state.estimatedCostRemaining - 1);
   }
 
   spendToolCall(): void {
     this.state.toolCallsRemaining -= 1;
+    // Nominal cost accounting (1 unit per tool call) until a real pricing model exists.
+    this.state.estimatedCostRemaining = Math.max(0, this.state.estimatedCostRemaining - 1);
   }
 
   spendRepair(): void {

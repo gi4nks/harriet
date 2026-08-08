@@ -9,12 +9,16 @@ export interface CompileContext {
   knownConstraints: Set<string>;
 }
 
-export function buildCompileContext(tools: ToolMetadata[], userFacts: string[]): CompileContext {
+export function buildCompileContext(tools: ToolMetadata[], userFacts: string[], constraintIds: string[] = []): CompileContext {
+  // Tools without `produces` expose a generic fact key `${tool}.result`.
+  const toolProduces = new Set(
+    tools.flatMap((t) => (t.produces.length > 0 ? t.produces : [`${t.name}.result`])),
+  );
   return {
     knownFacts: new Set(userFacts),
-    toolProduces: new Set(tools.flatMap((t) => t.produces)),
+    toolProduces,
     knownEntities: new Set(tools.flatMap((t) => t.produces.map((p) => p.split(".")[0] ?? p))),
-    knownConstraints: new Set(),
+    knownConstraints: new Set(constraintIds),
   };
 }
 

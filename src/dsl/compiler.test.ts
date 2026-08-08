@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { createInitialState } from "../types.js";
 import { parseGoalSpec } from "./goal-spec.js";
-import { compileGoalSpec } from "./compiler.js";
+import { compileGoalSpec, buildCompileContext } from "./compiler.js";
+import type { ToolMetadata } from "../tools/metadata.js";
 
 function ctx() {
   return {
@@ -55,5 +56,27 @@ describe("compileGoalSpec", () => {
     } else {
       throw new Error("expected valid spec");
     }
+  });
+
+  it("binds constraint_satisfied from buildCompileContext constraint ids", () => {
+    const spec = parseGoalSpec({ predicates: [{ id: "p1", weight: 1, op: "constraint_satisfied", constraint: "budget_cap" }] });
+    if ("predicates" in spec) {
+      const { predicates, errors } = compileGoalSpec(spec, buildCompileContext([], [], ["budget_cap"]));
+      expect(errors).toHaveLength(0);
+      const s = createInitialState("e1");
+      s.constraints = [{ id: "budget_cap", description: "cap", satisfied: true }];
+      expect(predicates[0]?.evaluate(s)).toBe(true);
+    } else {
+      throw new Error("expected valid spec");
+    }
+  });
+
+  it("exposes a generic result key for tools without produces", () => {
+    const bare: ToolMetadata = {
+      name: "lookup_weather", inputSchema: {}, outputSchema: {}, produces: [],
+      enables: [], idempotent: true, policyTags: [],
+    };
+    const ctx = buildCompileContext([bare], []);
+    expect(ctx.toolProduces.has("lookup_weather.result")).toBe(true);
   });
 });

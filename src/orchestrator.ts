@@ -1,4 +1,4 @@
-import { ExecutionState, createInitialState, GoalState, BudgetState } from "./types.js";
+import { ExecutionState, createInitialState, GoalState, BudgetState, Constraint } from "./types.js";
 import { EventLog } from "./state/event-log.js";
 import { StateManager } from "./state/state-manager.js";
 import { GoalSpec, parseGoalSpec } from "./dsl/goal-spec.js";
@@ -8,9 +8,11 @@ import { BudgetManager } from "./recovery/budgets.js";
 import { RecoveryController } from "./recovery/controller.js";
 import { compileContext } from "./context/compiler.js";
 import { buildRecoveryContext, type RecoveryMode } from "./recovery/directives.js";
-import { TraceRecorder } from "./observability/trace.js";
+import { TraceEvent, TraceRecorder } from "./observability/trace.js";
 import { ToolMetadata } from "./tools/metadata.js";
 import { ValidationResult, validateSchema } from "./tools/validator.js";
+import { UserRequestIntent } from "./escalation/intent.js";
+import { fromBudgetExhaustion, fromNoAction, fromRecoveryReason } from "./escalation/policy.js";
 
 export interface LlmProposal {
   type: "tool_call" | "goal_spec" | "reply";
@@ -25,7 +27,7 @@ export interface LlmInterface {
 
 export type RunOutcome =
   | { status: "DONE"; state: ExecutionState }
-  | { status: "ESCALATED"; state: ExecutionState; intent: unknown }
+  | { status: "ESCALATED"; state: ExecutionState; intent: UserRequestIntent }
   | { status: "ABORTED"; state: ExecutionState; reason: string };
 
 export interface OrchestratorDeps {
@@ -35,6 +37,8 @@ export interface OrchestratorDeps {
   budgets: BudgetState;
   compileCtx?: CompileContext;
   toolMetadata: Map<string, ToolMetadata>;
+  /** Explicit user constraints; auto-satisfied by the harness when `fact` matches `value` (or when the fact exists, if `value` is omitted). */
+  constraints?: Constraint[];
 }
 
 function deepClone<T>(value: T): T {
@@ -64,6 +68,13 @@ export class Orchestrator {
 
   private satisfyGoals(state: ExecutionState): ExecutionState {
     let next = state;
+    // Constraints first: predicate evaluation must observe freshly satisfied constraints.
+    for (const c of next.constraints) {
+      if (c.satisfied || c.fact === undefined) continue;
+      const fact = next.facts[c.fact];
+      const matches = !!fact && (c.value === undefined || fact.value === c.value);
+      if (matches) next = this.stateManager.markConstraintSatisfied(next, c.id);
+    }
     for (const p of next.goal.predicates) {
       if (!next.satisfiedGoals.includes(p.id) && p.evaluate(next)) {
         next = this.stateManager.markGoalSatisfied(next, p.id);
@@ -119,8 +130,9 @@ export class Orchestrator {
 
   private buildToolFacts(tool: string, result: Record<string, unknown>, metadata?: ToolMetadata): Record<string, ExecutionState["facts"][string]> {
     if (!metadata || metadata.produces.length === 0) {
+      // Generic fallback fact key — never a domain-specific key.
       return {
-        [`${tool}.flights`]: {
+        [`${tool}.result`]: {
           value: result,
           source: "TOOL",
           confidence: "VERIFIED",
@@ -161,12 +173,27 @@ export class Orchestrator {
     return { ok: violations.length === 0, violations };
   }
 
+  /** Rejects the promise with a timeout error once `deadlineMs` (absolute) is reached. */
+  private withDeadline<T>(promise: Promise<T>, deadlineMs?: number): Promise<T> {
+    if (deadlineMs === undefined) return promise;
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) return Promise.reject(new Error("tool wall-time deadline exceeded"));
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("tool wall-time deadline exceeded")), remaining);
+      promise.then(
+        (v) => { clearTimeout(timer); resolve(v); },
+        (e) => { clearTimeout(timer); reject(e); },
+      );
+    });
+  }
+
   private async executeTool(
     state: ExecutionState,
     tool: string,
     args: Record<string, unknown>,
     executor: (args: Record<string, unknown>) => Promise<Record<string, unknown>>,
     metadata?: ToolMetadata,
+    deadlineMs?: number,
   ): Promise<{ state: ExecutionState; result: Record<string, unknown> }> {
     const retryPolicy = metadata?.retryPolicy;
     const maxAttempts = retryPolicy?.maxAttempts ?? 1;
@@ -175,10 +202,13 @@ export class Orchestrator {
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       if (this.budgets.get().toolCallsRemaining <= 0) break;
+      if (deadlineMs !== undefined && Date.now() >= deadlineMs) {
+        throw new Error(`tool wall-time deadline exceeded: ${tool}`);
+      }
       this.budgets.spendToolCall();
       current = this.withLiveBudgets(current);
       try {
-        const result = await executor(args);
+        const result = await this.withDeadline(executor(args), deadlineMs);
         return { state: current, result };
       } catch (error) {
         lastError = error;
@@ -191,25 +221,45 @@ export class Orchestrator {
     throw lastError ?? new Error(`tool call budget exhausted: ${tool}`);
   }
 
+  private record(phase: string, partial: Partial<Omit<TraceEvent, "executionId" | "phase" | "timestamp">>): void {
+    this.traces.record({
+      executionId: "exec-1",
+      phase,
+      timestamp: new Date().toISOString(),
+      ...partial,
+    });
+  }
+
   async runTurn(input: Record<string, unknown>): Promise<RunOutcome> {
+    const startedAt = Date.now();
+    const deadlineMs = startedAt + this.budgets.get().maxWallTimeMs;
     let state = createInitialState("exec-1", this.deps.budgets);
+    if (this.deps.constraints && this.deps.constraints.length > 0) {
+      state = this.stateManager.seedConstraints(state, this.deps.constraints);
+    }
     let recentTurns: string[] = [];
     let recoveryMode: RecoveryMode | undefined;
+    let noOpStreak = 0;
     state = this.stateManager.applyUserInput(state, Object.fromEntries(
       Object.entries(input).map(([k, v]) => [k, { value: v, source: "USER", confidence: "EXPLICIT" as const }]),
     ));
 
     while (this.budgets.hasCapacity()) {
+      if (Date.now() >= deadlineMs) {
+        this.record("USER_ESCALATION", { escalation: { type: "QUESTION", intentId: state.executionId } });
+        return {
+          status: "ESCALATED",
+          state: this.withLiveBudgets(state),
+          intent: fromBudgetExhaustion("wall-time budget exhausted"),
+        };
+      }
       this.budgets.spendTurn();
       state = this.withLiveBudgets(state);
       const prevState = deepClone(state);
       const proposal = await this.deps.llm.plan(this.buildContext(state, recentTurns, recoveryMode));
       recentTurns = [];
       recoveryMode = undefined;
-      this.traces.record({
-        executionId: state.executionId,
-        phase: "LLM_PROPOSAL",
-        timestamp: new Date().toISOString(),
+      this.record("LLM_PROPOSAL", {
         model: { name: "llm", latencyMs: 0, inputTokens: 0, outputTokens: 0 },
       });
 
@@ -219,18 +269,15 @@ export class Orchestrator {
           const ctx = this.deps.compileCtx ?? buildCompileContext(
             [...this.deps.toolMetadata.values()],
             Object.keys(state.facts),
+            state.constraints.map((c) => c.id),
           );
           const { predicates, errors } = compileGoalSpec(parsed, ctx);
           if (errors.length > 0) {
-            const d = this.recovery.handleValidationFailure(state, {
-              ok: false,
-              violations: errors.map((e) => ({ path: e.path, message: e.message, expected: e.expected, actual: e.actual })),
-            });
+            const violations = errors.map((e) => ({ path: e.path, message: e.message, expected: e.expected, actual: e.actual }));
+            this.record("GOAL_SPEC_REJECTED", { validation: { status: "failed", violations } });
+            const d = this.recovery.handleValidationFailure(state, { ok: false, violations });
             if (d.type === "REPAIR") {
-              recentTurns = [this.formatValidationFeedback(d.reason, {
-                ok: false,
-                violations: errors.map((e) => ({ path: e.path, message: e.message, expected: e.expected, actual: e.actual })),
-              })];
+              recentTurns = [this.formatValidationFeedback(d.reason, { ok: false, violations })];
               recoveryMode = "REPAIR";
               continue;
             }
@@ -242,6 +289,7 @@ export class Orchestrator {
           }
           const goal: GoalState = { predicates, utility: 0, specId: "spec-1" };
           state = this.stateManager.setGoal(state, goal);
+          this.record("GOAL_SPEC_COMPILED", { stateVersion: goal.predicates.length });
           continue;
         }
         return { status: "ABORTED", state: this.withLiveBudgets(state), reason: "invalid goal spec" };
@@ -255,10 +303,12 @@ export class Orchestrator {
             id: `f${state.failures.length}`, type: "IMPOSSIBLE", tool: proposal.tool,
             signature: "", reason: `unknown tool: ${proposal.tool}`, timestamp: new Date().toISOString(),
           });
+          this.record("TOOL_FAILED", { tool: { status: "failed", latencyMs: 0 } });
         } else {
           if (metadata) {
             const validation = validateSchema(proposal.args ?? {}, metadata.inputSchema);
             if (!validation.ok) {
+              this.record("VALIDATION_FAILED", { validation: { status: "failed", violations: validation.violations } });
               const d = this.recovery.handleValidationFailure(state, validation);
               if (d.type === "REPAIR") {
                 recentTurns = [this.formatValidationFeedback(d.reason, validation)];
@@ -270,12 +320,15 @@ export class Orchestrator {
               }
               return { status: "ABORTED", state: this.withLiveBudgets(state), reason: "validation failed" };
             }
+            this.record("VALIDATION_OK", { validation: { status: "ok", violations: [] } });
           }
+          const toolStartedAt = Date.now();
           try {
-            const executed = await this.executeTool(state, proposal.tool, proposal.args ?? {}, executor, metadata);
+            const executed = await this.executeTool(state, proposal.tool, proposal.args ?? {}, executor, metadata, deadlineMs);
             state = executed.state;
             const outputValidation = this.validateToolOutput(proposal.tool, executed.result, metadata);
             if (!outputValidation.ok) {
+              this.record("OUTPUT_INVALID", { validation: { status: "failed", violations: outputValidation.violations } });
               state = this.stateManager.applyToolFailure(state, {
                 id: `f${state.failures.length}`,
                 type: "SEMANTIC",
@@ -285,6 +338,7 @@ export class Orchestrator {
                 timestamp: new Date().toISOString(),
               });
             } else {
+              this.record("TOOL_SUCCEEDED", { tool: { status: "ok", latencyMs: Date.now() - toolStartedAt } });
               state = this.stateManager.applyToolResult(state, {
                 tool: proposal.tool,
                 timestamp: new Date().toISOString(),
@@ -295,6 +349,7 @@ export class Orchestrator {
               });
             }
           } catch (err) {
+            this.record("TOOL_FAILED", { tool: { status: "failed", latencyMs: Date.now() - toolStartedAt } });
             state = this.stateManager.applyToolFailure(state, {
               id: `f${state.failures.length}`, type: "TRANSIENT_ERROR", tool: proposal.tool,
               signature: "", reason: err instanceof Error ? err.message : String(err), timestamp: new Date().toISOString(),
@@ -303,25 +358,49 @@ export class Orchestrator {
         }
       }
 
+      // No-op detection: consecutive non-actionable proposals (reply / unknown shape)
+      // burn turns without state change → explicit escalation instead of a spurious
+      // "budget exhausted" after silently draining the turn budget.
+      const actionable = proposal.type === "goal_spec" || proposal.type === "tool_call";
+      if (!actionable) {
+        noOpStreak += 1;
+        if (noOpStreak >= this.deps.budgets.sameFailureLimit) {
+          const intent = fromNoAction(`agent produced no actionable proposal for ${noOpStreak} consecutive turns`);
+          this.record("USER_ESCALATION", { escalation: { type: intent.type, intentId: state.executionId } });
+          return { status: "ESCALATED", state: this.withLiveBudgets(state), intent };
+        }
+      } else {
+        noOpStreak = 0;
+      }
+
       state = this.satisfyGoals(state);
       const progress = evaluateProgress(prevState, state);
       if (progress.status === "LOOP") this.budgets.decrement("sameFailure");
       state = this.stateManager.recordProgress(state, progress);
+      this.record("PROGRESS_EVALUATED", { progress: { score: progress.score, status: progress.status } });
       const decision = this.recovery.decide(state, progress);
 
-      if (decision.type === "DONE") return { status: "DONE", state: this.withLiveBudgets(state) };
+      if (decision.type === "DONE") {
+        this.record("DONE", { result: { status: "DONE" } });
+        return { status: "DONE", state: this.withLiveBudgets(state) };
+      }
       if (decision.type === "ESCALATE") {
-        return { status: "ESCALATED", state: this.withLiveBudgets(state), intent: { reason: decision.reason } };
+        const intent = fromRecoveryReason(decision.reason);
+        this.record("USER_ESCALATION", { escalation: { type: intent.type, intentId: state.executionId } });
+        return { status: "ESCALATED", state: this.withLiveBudgets(state), intent };
       }
       if (decision.type === "ABORT") {
+        this.record("ABORTED", { result: { status: "ABORTED" } });
         return { status: "ABORTED", state: this.withLiveBudgets(state), reason: decision.reason };
       }
       if (decision.type === "RECOVER") {
         state = this.stateManager.enterRecovery(this.withLiveBudgets(state), decision.reason);
+        this.record("RECOVERY_ENTERED", { recovery: { level: state.recovery.level, reason: decision.reason } });
         continue;
       }
     }
 
-    return { status: "ESCALATED", state: this.withLiveBudgets(state), intent: { reason: "budget exhausted" } };
+    this.record("USER_ESCALATION", { escalation: { type: "QUESTION", intentId: state.executionId } });
+    return { status: "ESCALATED", state: this.withLiveBudgets(state), intent: fromBudgetExhaustion("budget exhausted") };
   }
 }

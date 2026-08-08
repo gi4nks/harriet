@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { Orchestrator, LlmProposal } from "./orchestrator.js";
 import { EventLog } from "./state/event-log.js";
-import { EMPTY_BUDGET, BudgetState } from "./types.js";
+import { EMPTY_BUDGET, BudgetState, Constraint } from "./types.js";
 import { buildCompileContext } from "./dsl/compiler.js";
 import { ToolMetadata } from "./tools/metadata.js";
 
@@ -23,6 +23,7 @@ interface MakeOpts {
   toolMetadata?: ToolMetadata[];
   tools?: Map<string, (args: Record<string, unknown>) => Promise<Record<string, unknown>>>;
   onPlan?: (context: string) => void;
+  constraints?: Constraint[];
 }
 
 function makeOrchestrator(proposals: ProposalFn[], opts: MakeOpts = {}) {
@@ -43,7 +44,11 @@ function makeOrchestrator(proposals: ProposalFn[], opts: MakeOpts = {}) {
     });
   }
   const toolMetadata = opts.toolMetadata ?? [flightTool];
-  const compileCtx = opts.compileCtx === false ? undefined : buildCompileContext(toolMetadata, ["destination"]);
+  const compileCtx = opts.compileCtx === false ? undefined : buildCompileContext(
+    toolMetadata,
+    ["destination"],
+    (opts.constraints ?? []).map((c) => c.id),
+  );
   return new Orchestrator({
     llm,
     log,
@@ -51,6 +56,7 @@ function makeOrchestrator(proposals: ProposalFn[], opts: MakeOpts = {}) {
     budgets: { ...EMPTY_BUDGET, ...opts.budgets },
     compileCtx,
     toolMetadata: new Map(toolMetadata.map((meta) => [meta.name, meta])),
+    constraints: opts.constraints,
   } as never);
 }
 
@@ -103,7 +109,7 @@ describe("Orchestrator", () => {
     const out = await o.runTurn({ destination: "LAX" });
     expect(out.status).toBe("ESCALATED");
     if (out.status === "ESCALATED") {
-      expect(out.intent).toEqual({ reason: "budget exhausted" });
+      expect(out.intent.reason).toBe("BUDGET_EXHAUSTED");
       expect(out.state.budgets.modelTurnsRemaining).toBe(0);
     }
   });
@@ -396,7 +402,7 @@ describe("Orchestrator", () => {
     const out = await o.runTurn({ destination: "LAX" });
     expect(out.status).toBe("ESCALATED");
     if (out.status === "ESCALATED") {
-      expect(out.intent).toEqual({ reason: "recovery budget exhausted" });
+      expect(out.intent.reason).toBe("BUDGET_EXHAUSTED");
     }
     expect(llmCalls).toBeLessThan(10);
   });
@@ -420,7 +426,7 @@ describe("Orchestrator", () => {
     const out = await o.runTurn({ destination: "LAX" });
     expect(out.status).toBe("ESCALATED");
     if (out.status === "ESCALATED") {
-      expect(out.intent).toEqual({ reason: "loop detected: same failure signature repeated" });
+      expect(out.intent.reason).toBe("LOOP");
     }
   });
 
@@ -439,5 +445,119 @@ describe("Orchestrator", () => {
     const out = await o.runTurn({ destination: "LAX" });
     expect(out.status).toBe("DONE");
     expect(out.state.satisfiedGoals).toContain("g1");
+  });
+
+  it("auto-satisfies fact-bound constraints and evaluates constraint_satisfied goals", async () => {
+    const o = makeOrchestrator(
+      [
+        async () => ({
+          type: "goal_spec",
+          spec: {
+            predicates: [
+              { id: "g1", weight: 1, op: "constraint_satisfied", constraint: "must_find_flights" },
+            ],
+          },
+        }),
+        async () => ({ type: "tool_call", tool: "search_flights", args: { from: "LAX" } }),
+      ],
+      {
+        constraints: [
+          { id: "must_find_flights", description: "flights must be found", satisfied: false, fact: "search_flights.flights" },
+        ],
+      },
+    );
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("DONE");
+    if (out.status === "DONE") {
+      expect(out.state.satisfiedGoals).toContain("g1");
+      expect(out.state.constraints[0]?.satisfied).toBe(true);
+    }
+  });
+
+  it("maps tool results without produces to a generic result key", async () => {
+    const rawTool: ToolMetadata = {
+      name: "lookup_weather", inputSchema: {}, outputSchema: {}, produces: [],
+      enables: [], idempotent: true, policyTags: [],
+    };
+    const o = makeOrchestrator(
+      [
+        async () => ({
+          type: "goal_spec",
+          spec: {
+            predicates: [
+              { id: "g1", weight: 1, op: "fact_verified", fact: "lookup_weather.result" },
+            ],
+          },
+        }),
+        async () => ({ type: "tool_call", tool: "lookup_weather", args: {} }),
+      ],
+      {
+        toolMetadata: [rawTool],
+        tools: new Map([["lookup_weather", async () => ({ temp: 22 })] as const]),
+      },
+    );
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("DONE");
+    if (out.status === "DONE") {
+      expect(out.state.facts["lookup_weather.result"]?.value).toEqual({ temp: 22 });
+    }
+  });
+
+  it("escalates with NO_ACTION after consecutive non-actionable proposals", async () => {
+    const o = makeOrchestrator(
+      [
+        async () => ({ type: "reply" }),
+        async () => ({ type: "reply" }),
+        async () => ({ type: "reply" }),
+      ],
+      { budgets: { modelTurnsRemaining: 10 } },
+    );
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("ESCALATED");
+    if (out.status === "ESCALATED") {
+      expect(out.intent.reason).toBe("NO_ACTION");
+      expect(out.state.budgets.modelTurnsRemaining).toBeGreaterThan(0);
+    }
+  });
+
+  it("escalates when the wall-time budget is exhausted", async () => {
+    const o = makeOrchestrator(
+      [
+        async () => {
+          await new Promise((r) => setTimeout(r, 20));
+          return { type: "reply" };
+        },
+        async () => ({ type: "reply" }),
+      ],
+      { budgets: { modelTurnsRemaining: 5, maxWallTimeMs: 5 } },
+    );
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("ESCALATED");
+    if (out.status === "ESCALATED") {
+      expect(out.intent.reason).toBe("BUDGET_EXHAUSTED");
+    }
+  });
+
+  it("records traces for every phase of the loop", async () => {
+    const o = makeOrchestrator([
+      async () => ({
+        type: "goal_spec",
+        spec: {
+          predicates: [
+            { id: "g1", weight: 1, op: "fact_verified", fact: "search_flights.flights" },
+          ],
+        },
+      }),
+      async () => ({ type: "tool_call", tool: "search_flights", args: { from: "LAX" } }),
+    ]);
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("DONE");
+    const phases = o["traces"].getAll().map((t) => t.phase);
+    expect(phases).toContain("LLM_PROPOSAL");
+    expect(phases).toContain("GOAL_SPEC_COMPILED");
+    expect(phases).toContain("VALIDATION_OK");
+    expect(phases).toContain("TOOL_SUCCEEDED");
+    expect(phases).toContain("PROGRESS_EVALUATED");
+    expect(phases).toContain("DONE");
   });
 });

@@ -96,4 +96,17 @@ describe("StateManager", () => {
     expect(next.recovery.reason).toBe("loop detected");
     expect(next.recovery.attemptsRemaining).toBe(1);
   });
+
+  it("seeds constraints and marks them satisfied", () => {
+    const log = new EventLog();
+    const sm = new StateManager(log);
+    const s = sm.seedConstraints(createInitialState("e1"), [
+      { id: "c1", description: "cap", satisfied: false },
+    ]);
+    expect(s.constraints[0]?.satisfied).toBe(false);
+    expect(log.getAll().map((e) => e.type)).toContain("CONSTRAINTS_SEEDED");
+    const next = sm.markConstraintSatisfied(s, "c1");
+    expect(next.constraints[0]?.satisfied).toBe(true);
+    expect(log.getAll().map((e) => e.type)).toContain("CONSTRAINT_SATISFIED");
+  });
 });

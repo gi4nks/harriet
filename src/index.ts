@@ -22,3 +22,5 @@ export * from "./memory/memory.js";
 export * from "./observability/trace.js";
 export * from "./observability/replay.js";
 export * from "./orchestrator.js";
+export * from "./llm/parse.js";
+export * from "./llm/omlx.js";

@@ -23,4 +23,12 @@ describe("BudgetManager", () => {
     for (let i = 0; i < 3; i++) b.decrement("sameFailure");
     expect(b.sameFailureExceeded()).toBe(true);
   });
+
+  it("gates capacity on estimated cost remaining", () => {
+    const b = new BudgetManager({ ...EMPTY_BUDGET, modelTurnsRemaining: 5, estimatedCostRemaining: 2 });
+    b.spendTurn();
+    b.spendToolCall();
+    expect(b.get().estimatedCostRemaining).toBe(0);
+    expect(b.hasCapacity()).toBe(false);
+  });
 });

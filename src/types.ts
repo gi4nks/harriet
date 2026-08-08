@@ -14,6 +14,9 @@ export interface Constraint {
   id: string;
   description: string;
   satisfied: boolean;
+  /** Auto-satisfied by the harness when `facts[fact].value` strictly matches `value` (or when the fact exists, if `value` is omitted). */
+  fact?: string;
+  value?: unknown;
 }
 
 export type ProgressStatus =

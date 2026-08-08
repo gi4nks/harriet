@@ -1,4 +1,4 @@
-import type { ExecutionState, Fact, FailureRecord, ActionRecord, GoalState, ProgressState } from "../types.js";
+import type { ExecutionState, Fact, FailureRecord, ActionRecord, GoalState, ProgressState, Constraint } from "../types.js";
 import { EventLog, HarnessEventType } from "./event-log.js";
 
 export interface ToolResult {
@@ -78,6 +78,19 @@ export class StateManager {
     return this.transition(state, "GOAL_SPEC_COMPILED", (s) => {
       s.goal = goal;
       s.missingGoals = goal.predicates.map((p) => p.id);
+    });
+  }
+
+  seedConstraints(state: ExecutionState, constraints: Constraint[]): ExecutionState {
+    return this.transition(state, "CONSTRAINTS_SEEDED", (s) => {
+      s.constraints = constraints.map((c) => ({ ...c, satisfied: !!c.satisfied }));
+    });
+  }
+
+  markConstraintSatisfied(state: ExecutionState, id: string): ExecutionState {
+    return this.transition(state, "CONSTRAINT_SATISFIED", (s) => {
+      const c = s.constraints.find((x) => x.id === id);
+      if (c) c.satisfied = true;
     });
   }
 
