@@ -560,4 +560,74 @@ describe("Orchestrator", () => {
     expect(phases).toContain("PROGRESS_EVALUATED");
     expect(phases).toContain("DONE");
   });
+
+  it("invokes the onTurn callback after each progress evaluation", async () => {
+    const turns: Array<{ status: string; score: number }> = [];
+    let plans = 0;
+    let attempts = 0;
+    const o2 = new Orchestrator({
+      llm: {
+        plan: async () => {
+          plans += 1;
+          if (plans === 1) {
+            return { type: "goal_spec" as const, spec: { predicates: [{ id: "g1", weight: 1, op: "fact_verified" as const, fact: "search_flights.flights" }] } };
+          }
+          return { type: "tool_call" as const, tool: "search_flights", args: { from: "LAX" } };
+        },
+      },
+      log: new EventLog(),
+      tools: new Map([["search_flights", async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("503");
+        return { flights: [{ number: "AA1" }] };
+      }]]),
+      toolMetadata: new Map([["search_flights", { ...flightTool }]]),
+      budgets: { ...EMPTY_BUDGET, modelTurnsRemaining: 6 },
+      onTurn: (progress) => turns.push({ status: progress.status, score: progress.score }),
+    });
+    const out = await o2.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("DONE");
+    // goal_spec turns do not evaluate progress; failing + succeeding tool turns do.
+    expect(turns.length).toBe(2);
+    expect(turns.some((t) => t.status === "STRONG_PROGRESS")).toBe(true);
+  });
+
+  it("blocks policy-violating tool calls before execution and escalates after repair budget", async () => {
+    let executed = 0;
+    const o = makeOrchestrator(
+      [
+        async () => ({
+          type: "goal_spec",
+          spec: {
+            predicates: [
+              { id: "g1", weight: 1, op: "fact_verified", fact: "search_flights.flights" },
+            ],
+          },
+        }),
+        async () => ({ type: "tool_call", tool: "search_flights", args: { from: "LAX" } }),
+        async () => ({ type: "tool_call", tool: "search_flights", args: { from: "LAX" } }),
+        async () => ({ type: "tool_call", tool: "search_flights", args: { from: "LAX" } }),
+      ],
+      {
+        budgets: { repairAttemptsRemaining: 2, modelTurnsRemaining: 8 },
+        toolMetadata: [{
+          ...flightTool,
+          policyCheck: () => ({
+            ok: false,
+            violations: [{ path: "from", message: "disallowed", expected: "safe arg", actual: "LAX" }],
+          }),
+        }],
+        tools: new Map([[
+          "search_flights",
+          async () => { executed += 1; return { flights: [] }; },
+        ]]),
+      },
+    );
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("ESCALATED");
+    expect(executed).toBe(0);
+    if (out.status === "ESCALATED") {
+      expect(out.intent.reason).toBe("POLICY_VIOLATION");
+    }
+  });
 });

@@ -58,12 +58,17 @@ export function fromNoAction(purpose: string): UserRequestIntent {
   return { type: "QUESTION", reason: "NO_ACTION", purpose, knownValues: {}, blocking: true };
 }
 
+export function fromPolicyViolation(purpose: string): UserRequestIntent {
+  return { type: "QUESTION", reason: "POLICY_VIOLATION", purpose, knownValues: {}, blocking: true };
+}
+
 /**
  * Maps a RecoveryController ESCALATE reason to a structured UserRequestIntent.
- * Order matters: loop reasons are checked before generic budget reasons.
+ * Order matters: loop and policy reasons are checked before generic budget reasons.
  */
 export function fromRecoveryReason(reason: string): UserRequestIntent {
   if (reason.toLowerCase().includes("loop")) return fromLoop(reason);
+  if (reason.toLowerCase().includes("policy")) return fromPolicyViolation(reason);
   if (reason.toLowerCase().includes("budget")) return fromBudgetExhaustion(reason);
   if (reason.toLowerCase().includes("impossible") || reason.toLowerCase().includes("no compliant")) {
     return fromImpossible(reason);

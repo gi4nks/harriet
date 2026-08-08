@@ -15,7 +15,13 @@ export class RecoveryController {
 
   handleValidationFailure(state: ExecutionState, validation: ValidationResult): RecoveryDecision {
     if (validation.violations.some((v) => v.message === "disallowed")) {
-      return { type: "REPAIR", reason: "policy violation requires correction or user confirmation" };
+      // POLICY_VIOLATION (SPEC-103): consumes repair budget so a model that keeps
+      // proposing the same blocked command escalates instead of looping forever.
+      if (this.budgets.get().repairAttemptsRemaining > 0) {
+        this.budgets.decrement("repair");
+        return { type: "REPAIR", reason: "policy violation requires correction or user confirmation" };
+      }
+      return { type: "ESCALATE", reason: "policy violation: repair budget exhausted" };
     }
     if (this.budgets.get().repairAttemptsRemaining > 0) {
       this.budgets.decrement("repair");

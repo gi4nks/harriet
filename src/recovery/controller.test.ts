@@ -65,6 +65,21 @@ describe("RecoveryController", () => {
       violations: [{ path: "x", message: "disallowed", expected: "no", actual: "x" }],
     });
     expect(d.type).toBe("REPAIR");
+    expect(c.budgets.get().repairAttemptsRemaining).toBe(1);
+  });
+
+  it("escalates with POLICY_VIOLATION when the repair budget is exhausted", () => {
+    const c = controller();
+    const s = createInitialState("e1");
+    const violation = {
+      ok: false,
+      violations: [{ path: "cmd", message: "disallowed", expected: "safe command", actual: "rm -rf x" }],
+    };
+    expect(c.handleValidationFailure(s, violation).type).toBe("REPAIR");
+    expect(c.handleValidationFailure(s, violation).type).toBe("REPAIR");
+    const d = c.handleValidationFailure(s, violation);
+    expect(d.type).toBe("ESCALATE");
+    if (d.type === "ESCALATE") expect(d.reason).toBe("policy violation: repair budget exhausted");
   });
 });
 

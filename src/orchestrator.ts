@@ -1,4 +1,4 @@
-import { ExecutionState, createInitialState, GoalState, BudgetState, Constraint } from "./types.js";
+import { ExecutionState, createInitialState, GoalState, BudgetState, Constraint, ProgressState } from "./types.js";
 import { EventLog } from "./state/event-log.js";
 import { StateManager } from "./state/state-manager.js";
 import { GoalSpec, parseGoalSpec } from "./dsl/goal-spec.js";
@@ -39,6 +39,8 @@ export interface OrchestratorDeps {
   toolMetadata: Map<string, ToolMetadata>;
   /** Explicit user constraints; auto-satisfied by the harness when `fact` matches `value` (or when the fact exists, if `value` is omitted). */
   constraints?: Constraint[];
+  /** Optional per-turn callback after each progress evaluation — enables live progress streaming (SPEC-105/106). */
+  onTurn?: (progress: ProgressState, state: ExecutionState) => void;
 }
 
 function deepClone<T>(value: T): T {
@@ -321,6 +323,26 @@ export class Orchestrator {
               return { status: "ABORTED", state: this.withLiveBudgets(state), reason: "validation failed" };
             }
             this.record("VALIDATION_OK", { validation: { status: "ok", violations: [] } });
+
+            // Policy gate (SPEC-103): pre-execution policyCheck blocks the command
+            // before any side effect. "disallowed" violations route through the
+            // POLICY_VIOLATION path (REPAIR with budget, then ESCALATE).
+            const policyResult = metadata.policyCheck?.(proposal.args ?? {}) ?? null;
+            if (policyResult && !policyResult.ok) {
+              this.record("POLICY_VIOLATION", { validation: { status: "failed", violations: policyResult.violations } });
+              const d = this.recovery.handleValidationFailure(state, policyResult);
+              if (d.type === "REPAIR") {
+                recentTurns = [this.formatValidationFeedback(d.reason, policyResult)];
+                recoveryMode = "REPAIR";
+                continue;
+              }
+              if (d.type === "ESCALATE" || d.type === "ABORT") {
+                const intent = fromRecoveryReason(d.reason);
+                this.record("USER_ESCALATION", { escalation: { type: intent.type, intentId: state.executionId } });
+                return { status: "ESCALATED", state: this.withLiveBudgets(state), intent };
+              }
+              return { status: "ABORTED", state: this.withLiveBudgets(state), reason: "policy violation" };
+            }
           }
           const toolStartedAt = Date.now();
           try {
@@ -378,6 +400,7 @@ export class Orchestrator {
       if (progress.status === "LOOP") this.budgets.decrement("sameFailure");
       state = this.stateManager.recordProgress(state, progress);
       this.record("PROGRESS_EVALUATED", { progress: { score: progress.score, status: progress.status } });
+      this.deps.onTurn?.(progress, state);
       const decision = this.recovery.decide(state, progress);
 
       if (decision.type === "DONE") {
