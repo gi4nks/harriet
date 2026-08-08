@@ -46,7 +46,7 @@ percorsi deterministici. Documentazione: `docs/architecture.md`, `docs/tutorial.
 
 ## Testing
 
-- 103 test vitest in 18 file (`npm test`). LLM scriptato (`LlmProposal[]`) nei test
+- 107 test vitest in 18 file (`npm test`). LLM scriptato (`LlmProposal[]`) nei test
   orchestrator; `fetch` mockato nei test llm.
 - Aggiungi un test per ogni nuovo policy path. `npx tsc --noEmit` pulito.
 
@@ -58,8 +58,24 @@ percorsi deterministici. Documentazione: `docs/architecture.md`, `docs/tutorial.
   pricing reale non modellato; `USER_RESPONSE` (resume post-escalation) non ancora wired
   nel loop; constraints esposti solo da deps (non da input utente).
 
+## Spec-Driven Development (2026-08-08)
+
+- Baseline specs in `docs/specs/` — `SPEC-INDEX.md` (registry + cluster map),
+  `SPEC-ISSUES.md` (cross-cutting discrepancies), `_TEMPLATE.md`.
+- **SPEC-001…012** = baseline reverse-engineered from code (harness as it is
+  today; regression targets). Same format as lens (`path:line` evidence, ≥3 GWT
+  per spec, §9 open questions — never invent behavior).
+- harness è l'ENGINE: le specs di lens (SPEC-101…107) descrivono i target di
+  integrazione; le specs di harness descrivono il motore stesso. Niente target
+  specs qui.
+- Quando cambi comportamento: aggiorna la spec pertinente (status + GWT) e le
+  entry SPEC-ISSUES; quando un fix atterra, marca l'issue fixed con la data.
+
 ## Change Log
 
 | Data | Cosa |
 |------|------|
 | 2026-08-08 | Hardening: escalation terminali strutturate, enforcement wall-time/cost, constraints auto-satisfy, trace completo, no-op detection, fallback `${tool}.result`, adattatore oMLX localhost, AGENTS.md |
+| 2026-08-08 | Baseline specs SPEC-001…012 + SPEC-INDEX + SPEC-ISSUES (9 issues: LlmProposal type location, trace latency hard-coded 0, goal-spec re-proposal fixed, wall-time in-flight gap, cost nominale, ToolRegistry non wired, validator unknown-type pass, MemoryStore non wired, oMLX senza timeout) |
+| 2026-08-08 | Fix: goal+progress context projection (root cause del goal_spec ripetuto — live finding) + goal_spec ridondante → NO_ACTION; dist rebuilt per lens |
+| 2026-08-08 | feat: ToolMetadata.policyCheck (policy gate pre-esecuzione), POLICY_VIOLATION escalation + REPAIR budgetato, OrchestratorDeps.onTurn, package consumabile (main/types) |
