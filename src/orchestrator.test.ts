@@ -592,6 +592,29 @@ describe("Orchestrator", () => {
     expect(turns.some((t) => t.status === "STRONG_PROGRESS")).toBe(true);
   });
 
+  it("escalates NO_ACTION when the model repeats an identical goal_spec", async () => {
+    const sameSpec = {
+      type: "goal_spec" as const,
+      spec: {
+        predicates: [
+          { id: "g1", weight: 1, op: "fact_verified" as const, fact: "search_flights.flights" },
+        ],
+      },
+    };
+    const o = makeOrchestrator([
+      async () => sameSpec,
+      async () => sameSpec,
+      async () => sameSpec,
+      async () => sameSpec,
+    ]);
+    const out = await o.runTurn({ destination: "LAX" });
+    expect(out.status).toBe("ESCALATED");
+    if (out.status === "ESCALATED") {
+      expect(out.intent.reason).toBe("NO_ACTION");
+      expect(out.intent.purpose).toContain("identical goal_spec");
+    }
+  });
+
   it("blocks policy-violating tool calls before execution and escalates after repair budget", async () => {
     let executed = 0;
     const o = makeOrchestrator(

@@ -1,4 +1,4 @@
-import { ExecutionState, createInitialState, GoalState, BudgetState, Constraint, ProgressState } from "./types.js";
+import { ExecutionState, createInitialState, GoalState, BudgetState, Constraint, ProgressState, GoalPredicate } from "./types.js";
 import { EventLog } from "./state/event-log.js";
 import { StateManager } from "./state/state-manager.js";
 import { GoalSpec, parseGoalSpec } from "./dsl/goal-spec.js";
@@ -53,6 +53,14 @@ function deepClone<T>(value: T): T {
   return out as unknown as T;
 }
 
+/** Canonical predicate equality via compiled signatures for redundant goal_spec detection. */
+function predicatesEqual(a: GoalPredicate[], b: GoalPredicate[]): boolean {
+  if (a.length !== b.length) return false;
+  const as = a.map((p) => p.signature).sort().join("|");
+  const bs = b.map((p) => p.signature).sort().join("|");
+  return as === bs;
+}
+
 const DEFAULT_POLICY = "You propose actions only. The harness decides.";
 const FALLBACK_CONTEXT = "No additional context is available. Propose the next action.";
 
@@ -92,9 +100,22 @@ export class Orchestrator {
         : state.recovery.level > 0 || state.recovery.reason
           ? buildRecoveryContext(state, "RECOVERY")
           : undefined;
+    // Project goal + progress alongside facts so the model can see that the
+    // goal is registered and which predicates are still missing (live finding,
+    // 2026-08-08: without the goal projection the model kept re-proposing
+    // goal_spec because it never saw the goal was already set).
+    const stateProjection = JSON.stringify({
+      goal: state.goal.predicates.map((p) => ({
+        id: p.id,
+        signature: p.signature,
+        satisfied: state.satisfiedGoals.includes(p.id),
+      })),
+      facts: state.facts,
+      progress: state.progress,
+    });
     const raw = compileContext({
       systemPolicy: DEFAULT_POLICY,
-      stateProjection: JSON.stringify(state.facts),
+      stateProjection,
       memory: [],
       recovery,
       recentTurns,
@@ -290,6 +311,20 @@ export class Orchestrator {
             };
           }
           const goal: GoalState = { predicates, utility: 0, specId: "spec-1" };
+          // Redundant goal_spec: re-registering an identical goal changes
+          // nothing → count as no-op so the loop escalates NO_ACTION instead of
+          // silently burning the whole turn budget (live finding, 2026-08-08).
+          const redundant = state.goal.predicates.length > 0 && predicatesEqual(state.goal.predicates, predicates);
+          if (redundant) {
+            this.record("GOAL_SPEC_REDUNDANT", { stateVersion: goal.predicates.length });
+            noOpStreak += 1;
+            if (noOpStreak >= this.deps.budgets.sameFailureLimit) {
+              const intent = fromNoAction(`agent repeated an identical goal_spec for ${noOpStreak} consecutive turns instead of proposing actions`);
+              this.record("USER_ESCALATION", { escalation: { type: intent.type, intentId: state.executionId } });
+              return { status: "ESCALATED", state: this.withLiveBudgets(state), intent };
+            }
+            continue;
+          }
           state = this.stateManager.setGoal(state, goal);
           this.record("GOAL_SPEC_COMPILED", { stateVersion: goal.predicates.length });
           continue;
