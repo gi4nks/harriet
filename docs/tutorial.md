@@ -1,11 +1,11 @@
 # Tutorial — Build your first agent
 
-In 10 minuti costruisci un agente LLM che cerca e prenota voli, orchestrato da **harness**.
+In 10 minuti costruisci un agente LLM che cerca e prenota voli, orchestrato da **Harriet**.
 
 ## Prerequisiti
 
 - Node.js ≥ 18
-- Progetto con `"type": "module"` e `harness` installato
+- Progetto con `"type": "module"` e `harriet` installato
 - `tsx` per eseguire TypeScript senza build (`npx tsx <file>`)
 
 ---

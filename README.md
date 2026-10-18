@@ -70,7 +70,7 @@ npm link
 Codex hook example is in [`docs/codex-hooks.example.json`](docs/codex-hooks.example.json).
 Review and merge it into your Codex configuration rather than replacing
 existing hooks. OpenCode and Pi integration examples and operational details
-are in the [manual](docs/user-manual.md).
+are in the [manual](docs/harriet-manual.md).
 
 To develop without linking globally:
 
@@ -156,7 +156,7 @@ Do not point test ledger paths at a real `~/.harriet` directory.
 ## Documentation
 
 - [Architecture and trust boundaries](docs/architecture.md)
-- [Operational manual](docs/user-manual.md)
+- [Operational manual](docs/harriet-manual.md)
 - [Tutorial](docs/tutorial.md)
 - [Behavior specifications](docs/specs/SPEC-INDEX.md)
 - [Known specification gaps](docs/specs/SPEC-ISSUES.md)

@@ -58,7 +58,7 @@ No UI. Codex receives the JSON response on hook stdout.
 | Codex event handling and serialization | `src/adapters/codex.ts` |
 | Event protocol regressions | `src/adapters/codex.test.ts` |
 | Installable example hooks | `docs/codex-hooks.example.json` |
-| Operator guidance | `docs/harriet-manual.md`, `docs/harriet-manual.html` |
+| Operator guidance | `docs/harriet-manual.md` |
 
 ## 9. Open questions / discrepancies
 

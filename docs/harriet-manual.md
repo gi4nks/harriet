@@ -938,7 +938,6 @@ Prossimi miglioramenti:
 - `README.md` — panoramica rapida;
 - `docs/tutorial.md` — primo agente TypeScript;
 - `docs/architecture.md` — architettura del control plane;
-- `docs/harriet-plan.md` — piano di implementazione e rollout;
 - `docs/specs/` — specifiche reverse-engineered e issue aperte;
 - `templates/ask-one-question.md` — template clarification;
 - `templates/html-report.md` — template report HTML;
