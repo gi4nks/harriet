@@ -95,3 +95,4 @@ percorsi deterministici. Documentazione: `docs/architecture.md`, `docs/tutorial.
 | 2026-10-11 | Fix test-after-edits: riconosce target Make con prefisso/suffisso test come `make frontend-test`, evitando il nudge dopo suite superate; README e ISSUE-011 riallineati | TypeScript, Vitest, Codex hooks | `src/adapters/codex.ts`, `src/adapters/codex.test.ts`, `README.md`, `docs/specs/SPEC-ISSUES.md` |
 
 | 2026-10-18 | Rinominato prodotto, package e CLI in Harriet; aggiornati adattatori, storage e guide. |
+| 2026-10-18 | Preparato il repository pubblico Gitea: README di progetto completo, architettura riallineata ai moduli reali, esclusi dati di sessione locali. |
