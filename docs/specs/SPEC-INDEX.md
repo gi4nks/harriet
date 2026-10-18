@@ -25,6 +25,7 @@ Observability (trace/replay) · Adapters (oMLX).
 | SPEC-010 | Context & memory | Context | **Implemented (baseline)** — compileContext with TokenBudget, projections, MemoryStore retention | compiler.test, memory.test |
 | SPEC-011 | Observability: trace & replay | Observability | **Implemented (baseline)** — TraceRecorder phases, summarizeTraces, replay | replay.test |
 | SPEC-012 | oMLX adapter | Adapters | **Implemented (baseline)** — zero-dep OpenAI-compatible client (localhost:8010/v1) | omlx.test |
+| SPEC-013 | Codex hook protocol | Adapters | **Implemented** — serialize only event-supported fields; restore post-compaction state via `SessionStart(source=compact)` | codex.test |
 
 ## Cross-cutting findings (SPEC-ISSUES.md)
 

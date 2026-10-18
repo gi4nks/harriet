@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Report autonomo su architettura, integrazioni applicative e personalizzazione di Harriet.">
+  <title>Harriet — architettura e integrazioni</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #172536;
+      --muted: #607183;
+      --line: #dce5ec;
+      --paper: #ffffff;
+      --canvas: #f1f5f7;
+      --navy: #102535;
+      --navy2: #19394a;
+      --teal: #087f78;
+      --teal-pale: #e5f5f2;
+      --blue: #3469a5;
+      --blue-pale: #eaf1fb;
+      --amber: #9a6316;
+      --amber-pale: #fff3df;
+      --red: #a34242;
+      --red-pale: #fff0ee;
+      --shadow: 0 14px 40px rgba(21, 44, 60, .07);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: 28px; }
+    body { margin: 0; background: var(--canvas); color: var(--ink); font: 15px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    a { color: #176b78; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+    a:hover { color: #094952; }
+    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    code { font-size: .91em; color: #174e58; background: #eef4f5; padding: .12em .35em; border-radius: 5px; }
+    .layout { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100vh; }
+    aside { position: sticky; top: 0; height: 100vh; overflow: auto; padding: 28px 18px; color: #eaf1f5; background: var(--navy); }
+    .brand { display: flex; align-items: center; gap: 11px; padding: 0 9px 25px; border-bottom: 1px solid rgba(255,255,255,.14); }
+    .mark { width: 37px; height: 37px; display: grid; place-items: center; color: white; background: var(--teal); border-radius: 12px; font-weight: 800; letter-spacing: -.06em; }
+    .brand strong { display: block; font-size: 15px; letter-spacing: .02em; }
+    .brand small { color: #a9bdc9; font-size: 11px; }
+    nav { padding-top: 20px; }
+    nav a { display: block; margin: 3px 0; padding: 8px 10px; border-radius: 8px; color: #c5d3dc; text-decoration: none; font-size: 13px; }
+    nav a:hover, nav a:focus { background: rgba(255,255,255,.1); color: white; }
+    .aside-note { margin: 28px 9px 0; padding-top: 16px; border-top: 1px solid rgba(255,255,255,.14); color: #a9bdc9; font-size: 11px; }
+    main { width: min(1180px, 100%); margin: 0 auto; padding: 34px clamp(22px, 5vw, 72px) 68px; }
+    .hero { position: relative; overflow: hidden; padding: clamp(28px, 5vw, 58px); border-radius: 22px; color: white; background: linear-gradient(125deg, #102535 0%, #184354 62%, #087f78 135%); box-shadow: var(--shadow); }
+    .hero:after { content: ""; position: absolute; width: 360px; height: 360px; right: -140px; top: -210px; border: 1px solid rgba(255,255,255,.17); border-radius: 50%; box-shadow: 0 0 0 38px rgba(255,255,255,.035), 0 0 0 78px rgba(255,255,255,.025); }
+    .eyebrow { display: flex; align-items: center; gap: 8px; color: #9ce3d6; font-size: 11px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
+    .eyebrow:before { content: ""; width: 20px; height: 2px; background: currentColor; }
+    h1 { max-width: 780px; margin: 16px 0 12px; font-size: clamp(34px, 5vw, 58px); line-height: 1.04; letter-spacing: -.045em; }
+    .hero p { max-width: 730px; margin: 0; color: #d3e2e8; font-size: 17px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 25px; }
+    .chip { display: inline-flex; align-items: center; border: 1px solid rgba(255,255,255,.2); border-radius: 999px; padding: 5px 10px; color: #e0eeee; font-size: 11px; }
+    .meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin: 15px 2px 36px; color: var(--muted); font-size: 12px; }
+    .summary-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 35px; }
+    .summary { min-height: 120px; padding: 19px; border: 1px solid var(--line); border-radius: 13px; background: var(--paper); }
+    .summary b { display: block; margin-bottom: 5px; color: var(--teal); font-size: 13px; }
+    .summary span { color: var(--muted); font-size: 12px; }
+    section { margin: 45px 0; }
+    .section-head { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 17px; }
+    .num { flex: 0 0 34px; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px; color: var(--teal); background: var(--teal-pale); font-size: 12px; font-weight: 800; }
+    h2 { margin: 0; font-size: 25px; line-height: 1.25; letter-spacing: -.025em; }
+    .section-lede { margin: 5px 0 0; color: var(--muted); }
+    .card { padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); box-shadow: 0 5px 18px rgba(21,44,60,.035); }
+    .card + .card { margin-top: 12px; }
+    h3 { margin: 0 0 9px; font-size: 17px; letter-spacing: -.012em; }
+    p { margin: 9px 0; }
+    ul, ol { padding-left: 22px; }
+    li { margin: 5px 0; }
+    .diagram { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); align-items: stretch; gap: 10px; margin: 16px 0; }
+    .step { position: relative; min-height: 118px; padding: 15px 13px; border: 1px solid var(--line); border-radius: 11px; background: #fbfdfe; }
+    .step:not(:last-child):after { content: "→"; position: absolute; right: -13px; top: 42%; z-index: 1; color: #78909f; font-weight: 800; }
+    .step b { display: block; margin-bottom: 7px; font-size: 13px; }
+    .step small { display: block; color: var(--muted); font-size: 11px; line-height: 1.45; }
+    .step.core { border-color: #95d8cf; background: var(--teal-pale); }
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 13px 0; }
+    .flow span { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fbfdfe; font-size: 12px; }
+    .flow i { color: #8aa0ae; font-style: normal; }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: white; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 12px 14px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { color: #52697a; background: #f6f9fa; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
+    tr:last-child td { border-bottom: 0; }
+    .status { display: inline-block; padding: 2px 8px; border-radius: 999px; color: #126a61; background: var(--teal-pale); font-size: 11px; font-weight: 700; white-space: nowrap; }
+    .status.local { color: #845515; background: var(--amber-pale); }
+    .status.none { color: #6a7580; background: #edf1f4; }
+    .callout { margin: 14px 0; padding: 14px 17px; border-left: 3px solid var(--blue); border-radius: 0 9px 9px 0; color: #34516e; background: var(--blue-pale); }
+    .callout.warn { border-color: #d19638; color: #735117; background: var(--amber-pale); }
+    .callout.good { border-color: var(--teal); color: #145f59; background: var(--teal-pale); }
+    pre { overflow-x: auto; margin: 13px 0; padding: 16px 18px; border-radius: 10px; color: #e0edf2; background: #142c3c; font-size: 12px; line-height: 1.65; }
+    pre code { padding: 0; color: inherit; background: none; }
+    .label { display: inline-block; margin-bottom: 8px; color: var(--muted); font-size: 10px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
+    .source-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 20px; margin-top: 12px; }
+    .source-list a { overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: 11px; }
+    .small { color: var(--muted); font-size: 12px; }
+    footer { margin-top: 60px; padding-top: 17px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+    @media (max-width: 900px) {
+      .layout { display: block; }
+      aside { position: relative; height: auto; padding: 14px 18px; }
+      .brand { padding-bottom: 12px; }
+      nav { display: flex; overflow-x: auto; gap: 4px; padding-top: 10px; }
+      nav a { flex: 0 0 auto; }
+      .aside-note { display: none; }
+      main { padding-top: 22px; }
+      .diagram { grid-template-columns: 1fr; }
+      .step { min-height: auto; }
+      .step:not(:last-child):after { content: "↓"; right: 50%; top: auto; bottom: -15px; }
+    }
+    @media (max-width: 650px) {
+      .summary-grid, .split, .source-list { grid-template-columns: 1fr; }
+      .hero { border-radius: 15px; }
+      .summary { min-height: auto; }
+      h2 { font-size: 22px; }
+      .card { padding: 17px; }
+    }
+    @media print {
+      :root { --canvas: white; }
+      body { font-size: 11pt; background: white; }
+      .layout { display: block; }
+      aside { display: none; }
+      main { width: 100%; padding: 0; }
+      .hero { padding: 26px; print-color-adjust: exact; }
+      .summary, .card, .table-wrap { break-inside: avoid; box-shadow: none; }
+      section { margin: 25px 0; break-inside: avoid-page; }
+      a { color: inherit; }
+      pre { white-space: pre-wrap; print-color-adjust: exact; }
+      footer { margin-top: 30px; }
+    }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <aside>
+    <div class="brand"><div class="mark">VH</div><div><strong>Harriet</strong><small>Architecture & integration</small></div></div>
+    <nav aria-label="Indice report">
+      <a href="#sintesi">Sintesi</a>
+      <a href="#modello">Modello mentale</a>
+      <a href="#motore">Motore agentico</a>
+      <a href="#integrazioni">Integrazioni</a>
+      <a href="#lens">Lens nel dettaglio</a>
+      <a href="#custom">Personalizzazione</a>
+      <a href="#confini">Confini e limiti</a>
+      <a href="#adozione">Come adottarlo</a>
+      <a href="#fonti">Fonti nel codice</a>
+    </nav>
+    <div class="aside-note">Report autonomo · nessuna dipendenza web<br>Rilevazione: 7 ottobre 2026</div>
+  </aside>
+
+  <main>
+    <header class="hero" id="sintesi">
+      <div class="eyebrow">Mappa tecnica</div>
+      <h1>Come funziona Harriet</h1>
+      <p>Motore agentico, policy deterministiche e adapter per gli host. Il report descrive il codice presente nel monorepo e separa l’integrazione in Lens dal comando CLI usato dagli hook degli agenti.</p>
+      <div class="chips"><span class="chip">Engine TypeScript</span><span class="chip">Codex · OpenCode · Pi</span><span class="chip">Lens · integrazione in-process</span><span class="chip">Policy YAML estendibile</span></div>
+    </header>
+    <div class="meta"><span>Ambito: repository Harness e consumer trovati nel monorepo</span><span>Ultimo controllo: 2026-10-07</span></div>
+
+    <div class="summary-grid">
+      <div class="summary"><b>Una regola, più host</b><span>La policy centrale decide; ogni adapter traduce il risultato nel protocollo dell’host.</span></div>
+      <div class="summary"><b>Due modi d’uso</b><span>Hook CLI per governare eventi dell’agente; libreria TypeScript per incorporare un loop di obiettivi in un’app.</span></div>
+      <div class="summary"><b>Stato osservabile</b><span>Facts, decisioni e risultati confluiscono in ledger append-only e trace riproducibili.</span></div>
+    </div>
+
+    <section id="modello">
+      <div class="section-head"><div class="num">01</div><div><h2>Il modello mentale</h2><p class="section-lede">Il modello propone. Harness controlla i confini, aggiorna lo stato e decide se proseguire.</p></div></div>
+      <div class="card">
+        <div class="diagram" aria-label="Flusso decisionale Harness">
+          <div class="step"><b>Host o applicazione</b><small>Riceve una richiesta o sta per eseguire un tool.</small></div>
+          <div class="step"><b>Adapter</b><small>Traduce evento, argomenti e risposta nel contratto comune.</small></div>
+          <div class="step core"><b>Core deterministico</b><small>Raccoglie facts, valuta policy, valida e aggiorna progressi.</small></div>
+          <div class="step"><b>Decisione</b><small>Continua, aggiunge contesto, nega, riscrive o chiede un altro turno.</small></div>
+          <div class="step"><b>Host</b><small>Applica la risposta secondo il proprio protocollo.</small></div>
+        </div>
+        <p>Il core non deve conoscere il formato degli hook Codex o le API dei plugin. Gli adapter non decidono quali regole applicare: traducono ingressi e uscite. Questo mantiene la policy condivisa tra host con protocolli diversi.</p>
+      </div>
+      <div class="split">
+        <div class="card"><span class="label">Strato di governo</span><h3>Harriet policy</h3><p>Intercetta prompt, tool call e fine turno. Combina facts osservati con regole YAML; scrive gli eventi nel ledger e produce un’azione host-neutral.</p></div>
+        <div class="card"><span class="label">Strato di esecuzione</span><h3>Orchestrator</h3><p>Gestisce un obiettivo multi-turno: riceve proposte LLM, valida tool e risultati, valuta predicates, budget, progresso e recovery.</p></div>
+      </div>
+      <div class="callout good"><strong>Distinzione utile:</strong> il comando globale <code>harriet</code> serve soprattutto agli hook degli host. Lens importa il package <code>harness</code> e invoca direttamente le API: non avvia il CLI per ogni obiettivo.</div>
+    </section>
+
+    <section id="motore">
+      <div class="section-head"><div class="num">02</div><div><h2>Il motore agentico</h2><p class="section-lede">Un goal è una condizione verificabile sullo stato, non una frase di successo restituita dal modello.</p></div></div>
+      <div class="card">
+        <div class="flow"><span>Input dell’app</span><i>→</i><span>LLM propone GoalSpec</span><i>→</i><span>Harness compila predicates</span><i>→</i><span>proposte tool</span><i>→</i><span>validazione ed esecuzione</span></div>
+        <div class="flow"><span>Facts verificati</span><i>→</i><span>progress engine</span><i>→</i><span>recovery controller</span><i>→</i><span>DONE · RECOVER · REPAIR · ESCALATE · ABORT</span></div>
+        <ul>
+          <li><strong>GoalSpec:</strong> descrive predicates puri che il runtime può valutare sullo stato canonicalizzato.</li>
+          <li><strong>Tool metadata:</strong> schema input/output, facts prodotti, idempotenza e policy check definiscono il confine dell’esecuzione.</li>
+          <li><strong>Budget:</strong> limita turni, tool call, repair, recovery, tempo e ripetizione dello stesso errore.</li>
+          <li><strong>Progress:</strong> misura cambiamenti di goal, informazioni, novità, regressioni, ripetizioni ed errori.</li>
+          <li><strong>Recovery:</strong> fornisce istruzioni strutturate e consuma un budget; l’obiettivo non può restare in un loop illimitato.</li>
+          <li><strong>EventLog e trace:</strong> rendono le transizioni ispezionabili e permettono replay senza richiamare l’LLM.</li>
+        </ul>
+      </div>
+      <div class="callout">Separatamente, il motore Harriet policy classifica prompt e tool event, raccoglie facts Git/ledger e valuta azioni dichiarative. Il ledger JSONL è append-only e shardato per data; il cache temporaneo dei facts vive sotto <code>/tmp/harriet/&lt;session&gt;/</code>.</div>
+    </section>
+
+    <section id="integrazioni">
+      <div class="section-head"><div class="num">03</div><div><h2>Integrazioni presenti</h2><p class="section-lede">Tre host adapter per gli agenti di coding e un consumer applicativo in-process nel monorepo: Lens.</p></div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Host / consumer</th><th>Connessione</th><th>Come agisce</th><th>Configurazione</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Codex</strong><br><span class="small">hook CLI</span></td><td><span class="status">installato</span><br>Codex avvia <code>harriet on &lt;event&gt;</code> con JSON su stdin.</td><td>La CLI restituisce JSON: context, deny, rewrite o continuazione Stop. Copre prompt, pre/post tool, sessione e compaction.</td><td><code>~/.codex/hooks.json</code>; policy globale o locale secondo precedenza documentata.</td></tr>
+          <tr><td><strong>OpenCode</strong><br><span class="small">plugin</span></td><td><span class="status">installato</span><br>Carica l’adapter in-process.</td><td>Handler su messaggio, esecuzione tool e compaction; può aggiungere contesto, negare o riscrivere argomenti.</td><td>Plugin globale sotto <code>~/.config/opencode/plugins/</code>; policy globale o built-in.</td></tr>
+          <tr><td><strong>Pi</strong><br><span class="small">extension</span></td><td><span class="status">installato</span><br>Carica l’extension in-process.</td><td>Handler su input, tool call, agent settled e compaction; traduce le decisioni nel formato Pi.</td><td>Extension globale sotto <code>~/.pi/agent/extensions/</code>; policy globale o built-in.</td></tr>
+          <tr><td><strong>Lens</strong><br><span class="small">libreria incorporata</span></td><td><span class="status local">collegamento locale</span><br><code>harriet: file:../harriet</code>.</td><td>Importa <code>Orchestrator</code> e policy API; esegue goal/repair nella stessa applicazione e processo.</td><td>Policy globale o <code>rules.yaml</code> nella working directory fidata; SafetyChecker Lens resta attivo.</td></tr>
+          <tr><td><strong>Altre app del monorepo</strong></td><td><span class="status none">nessun altro consumer trovato</span></td><td>La ricerca del package/API mostra Lens come consumer applicativo esterno a Harness.</td><td>Un’app nuova richiede un adapter applicativo e tool domain-specific.</td></tr>
+        </tbody>
+      </table></div>
+      <div class="callout warn"><strong>Installazione locale e distribuzione sono diverse.</strong> Il link relativo funziona nel checkout affiancato. Per distribuire Lens fuori dal monorepo, la dipendenza va versionata e resa disponibile tramite registry o Git tag; un percorso <code>file:../harriet</code> non è un artefatto portabile.</div>
+    </section>
+
+    <section id="lens">
+      <div class="section-head"><div class="num">04</div><div><h2>Lens nel dettaglio</h2><p class="section-lede">Lens combina il loop agentico di Harness con un adapter LLM Wise e un executor shell vincolato alla directory della sessione.</p></div></div>
+      <div class="card">
+        <div class="flow"><span><code>/goal</code> o <code>lens ask --goal</code></span><i>→</i><span>GoalExecutionService</span><i>→</i><span>Provider Wise</span><i>→</i><span>proposta JSON</span><i>→</i><span>run_command</span><i>→</i><span>predicate verificato</span></div>
+        <ol>
+          <li><strong>Ingresso:</strong> <code>/goal</code>, <code>/fix</code> e il daemon condividono <code>GoalExecutionService</code>.</li>
+          <li><strong>LLM:</strong> l’adapter raccoglie lo stream del provider, poi passa il testo a <code>parseProposal</code>.</li>
+          <li><strong>Tool:</strong> <code>run_command</code> usa child_process con timeout, output catturato e working directory fissata dall’app; il modello non può cambiare il CWD.</li>
+          <li><strong>Validazione:</strong> schema e policy vengono valutati prima di eseguire il comando. Gli esiti non-zero diventano facts e non “successo” implicito.</li>
+          <li><strong>Completamento:</strong> Harness termina quando i predicates sono soddisfatti, oppure restituisce escalation/abort; il testo dell’LLM non può dichiarare DONE.</li>
+          <li><strong>Feedback UI:</strong> il TUI registra progressi e stato finale; il daemon inoltra eventi di progresso al client.</li>
+        </ol>
+      </div>
+      <div class="split">
+        <div class="card"><h3>Policy sul comando</h3><p>Lens applica prima il proprio <code>SafetyChecker</code>, poi chiama <code>evaluateTool</code> di Harness con il tool <code>Bash</code>. Un deny/rewrite diventa una violazione strutturata, che entra nel percorso di repair di Harness.</p></div>
+        <div class="card"><h3>Budget predefiniti</h3><p>Un goal Lens parte con 10 turni modello, 20 tool call, 2 repair, 1 recovery, limite wall-time di 600 secondi e soglia di 3 fallimenti identici; il chiamante può fare override.</p></div>
+      </div>
+      <div class="callout"><strong>Nota sulla semantica:</strong> nel bridge Lens vengono consumate le azioni <code>gate_deny</code> e <code>gate_rewrite</code> per i comandi proposti. Nudge e altri tipi di policy servono ai bridge host-level; non sono automaticamente mostrati nella UI del loop Lens.</div>
+    </section>
+
+    <section id="custom">
+      <div class="section-head"><div class="num">05</div><div><h2>Come si personalizza</h2><p class="section-lede">La policy YAML è la superficie operativa; il codice configura l’integrazione e i limiti specifici dell’applicazione.</p></div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Livello</th><th>Meccanismo</th><th>Quando sceglierlo</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Policy globale</strong></td><td><code>~/.harriet/rules.yaml</code>, condivisa dai bridge supportati.</td><td>Comportamento personale coerente tra agenti e app.</td></tr>
+          <tr><td><strong>Policy nel repository</strong></td><td>Codex CLI cerca anche <code>rules.yaml</code> nella working directory. Lens cerca nella working directory fidata dopo il file globale. OpenCode e Pi attualmente non caricano regole repo-locali.</td><td>Regole specifiche del progetto; verificare prima quale host sta eseguendo il codice.</td></tr>
+          <tr><td><strong>Default del motore</strong></td><td><code>src/core/defaults.ts</code>; YAML interno versione-controllata, rebuild del package.</td><td>Nuovo comportamento base per tutti gli host o nuovo fatto/azione nel DSL.</td></tr>
+          <tr><td><strong>Sicurezza app</strong></td><td>In Lens il <code>SafetyChecker</code> e le regole custom Lens affiancano la Harriet policy.</td><td>Comandi pericolosi o conferme con semantica propria del prodotto.</td></tr>
+          <tr><td><strong>Orchestrazione app</strong></td><td>Adapter LLM, tool metadata, predicates, CWD, callback e budget si configurano nel codice dell’app.</td><td>Adattare il motore al dominio e definire che cosa significa “completato”.</td></tr>
+        </tbody>
+      </table></div>
+      <div class="card">
+        <span class="label">Estendere i default senza perderli</span>
+        <pre><code># extends: defaults
+- id: deny-prod-deploy
+  when: { tool: "Bash", arg_match: "deploy-prod" }
+  then: { action: gate_deny, reason: "Richiede approvazione operatore" }</code></pre>
+        <p>La prima riga <code># extends: defaults</code> mantiene le regole incorporate. Un nuovo <code>id</code> aggiunge una regola; riusare un ID built-in la sostituisce. Senza direttiva, il file configurato sostituisce la policy predefinita. Convalida la policy effettiva con <code>harriet lint</code>.</p>
+      </div>
+      <div class="split">
+        <div class="card"><h3>Configura l’app</h3><ul><li>Definisci tool con input/output schema stretti.</li><li>Dichiara i facts prodotti e predicates di successo.</li><li>Passa un CWD fidato dal chiamante, mai dall’LLM.</li><li>Imposta budget coerenti con latenza e rischio.</li><li>Esponi progressi ed escalation in UI o IPC.</li></ul></div>
+        <div class="card"><h3>Personalizza le regole</h3><ul><li>Seleziona le condizioni disponibili nel DSL.</li><li>Scegli tra nudge, contesto, chiarimento, deny, rewrite, veto e log.</li><li>Considera che la forza varia per host.</li><li>Usa observe-only dove supportato per misurare prima di imporre.</li><li>Riavvia OpenCode/Pi dopo gli aggiornamenti del plugin.</li></ul></div>
+      </div>
+    </section>
+
+    <section id="confini">
+      <div class="section-head"><div class="num">06</div><div><h2>Confini e limiti da conoscere</h2><p class="section-lede">La stessa policy non implica sempre la stessa esperienza: ogni host decide come tradurre le azioni.</p></div></div>
+      <div class="card">
+        <ul>
+          <li><strong>Fail-open sui facts sconosciuti:</strong> se Git o un fatto richiesto non è osservabile, la regola non deve inventare un match.</li>
+          <li><strong>Policy non è sandbox:</strong> le regole Bash sono guardrail e pattern testuali; l’esecuzione deve restare protetta anche al livello app/sistema.</li>
+          <li><strong>Semantica host-specifica:</strong> Codex può bloccare una continuazione; OpenCode/Pi possono presentare un nudge più debole.</li>
+          <li><strong>Observe-only non è uniforme:</strong> le modalità degli adapter CLI/plugin non sono automaticamente propagate al bridge in-process Lens.</li>
+          <li><strong>Conferma interattiva:</strong> il loop Lens v1 converte le regole di conferma in block; il resume dopo USER_RESPONSE resta un’evoluzione separata.</li>
+          <li><strong>Portabilità:</strong> i plugin host installati puntano al <code>dist/</code> della checkout; spostare il repository richiede riallineare i wrapper.</li>
+          <li><strong>Dependency Lens:</strong> il collegamento <code>file:../harriet</code> è adatto al monorepo e allo sviluppo, non a una installazione autonoma.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="adozione">
+      <div class="section-head"><div class="num">07</div><div><h2>Come integrarlo in una nuova applicazione</h2><p class="section-lede">Partire dal contratto dell’app, mantenere il core isolato e adattare solo i bordi.</p></div></div>
+      <div class="card">
+        <ol>
+          <li><strong>Scegli la modalità:</strong> adapter evento per policy intorno a un host esistente; import TypeScript per un agent loop gestito dall’app.</li>
+          <li><strong>Definisci l’esito verificabile:</strong> fatti e predicates di dominio devono poter stabilire DONE senza fidarsi della frase finale del modello.</li>
+          <li><strong>Registra i tool:</strong> JSON schema, facts prodotti, idempotenza e policy check devono corrispondere alle capacità reali.</li>
+          <li><strong>Fissa i confini fidati:</strong> CWD, credenziali, path e timeout devono provenire dall’app o dall’utente, non dalla proposta LLM.</li>
+          <li><strong>Mappa la UI:</strong> mostra progress, risultati verificati, escalation e motivazione di un block.</li>
+          <li><strong>Personalizza gradualmente:</strong> estendi i default, lint della policy, test del bridge e rollout observe-only quando il bridge lo supporta.</li>
+          <li><strong>Distribuisci la dipendenza:</strong> nel monorepo usa il link locale; per CI o distribuzione usa una versione/tag immutabile e includi il build artifact previsto.</li>
+        </ol>
+      </div>
+      <div class="callout good"><strong>Scelta consigliata per Lens:</strong> mantenere l’integrazione in-process. Offre accesso a provider Wise, session CWD, history e progress TUI; il CLI globale non aggiungerebbe valore al loop applicativo.</div>
+    </section>
+
+    <section id="fonti">
+      <div class="section-head"><div class="num">08</div><div><h2>Fonti controllate</h2><p class="section-lede">Percorsi relativi per navigare il codice dal report aperto in locale.</p></div></div>
+      <div class="card">
+        <div class="source-list">
+          <a href="../src/orchestrator.ts">Harness: src/orchestrator.ts — goal loop</a>
+          <a href="../src/core/orchestrator.ts">Harness: src/core/orchestrator.ts — policy turn/tool</a>
+          <a href="../src/core/facts.ts">Harness: src/core/facts.ts — facts collector</a>
+          <a href="../src/core/defaults.ts">Harness: src/core/defaults.ts — default rules</a>
+          <a href="../src/core/policy.ts">Harness: src/core/policy.ts — DSL e azioni</a>
+          <a href="../src/adapters/codex.ts">Harness: src/adapters/codex.ts — Codex</a>
+          <a href="../src/adapters/opencode.ts">Harness: src/adapters/opencode.ts — OpenCode</a>
+          <a href="../src/adapters/pi.ts">Harness: src/adapters/pi.ts — Pi</a>
+          <a href="../src/cli/harriet.ts">Harness: src/cli/harriet.ts — CLI e regole</a>
+          <a href="../../lens/package.json">Lens: package.json — dipendenza locale</a>
+          <a href="../../lens/src/harness/GoalExecutionService.ts">Lens: GoalExecutionService</a>
+          <a href="../../lens/src/harness/index.ts">Lens: Orchestrator e budget</a>
+          <a href="../../lens/src/harness/policy.ts">Lens: policy bridge</a>
+          <a href="../../lens/src/harness/shell-tool.ts">Lens: run_command e metadata</a>
+          <a href="../../lens/src/handlers/goalHandler.ts">Lens: comando /goal</a>
+          <a href="../../lens/src/handlers/fixHandler.ts">Lens: comando /fix</a>
+          <a href="../../lens/src/daemon/GoalRunner.ts">Lens: daemon goal</a>
+        </div>
+        <p class="small" style="margin-top:18px">Inventario applicazioni eseguito con ricerca delle dipendenze/import nel monorepo, escludendo archive, dist, node_modules e .git. È stato trovato Lens come consumer esterno del package; Codex, OpenCode e Pi sono gli host dei rispettivi adapter.</p>
+      </div>
+    </section>
+
+    <footer>Harriet · Report tecnico autonomo · 2026-10-07<br>Stato e semantiche descrivono il codice locale ispezionato a questa data; per i deployment remoti verificare che usino la stessa versione.</footer>
+  </main>
+</div>
+</body>
+</html>

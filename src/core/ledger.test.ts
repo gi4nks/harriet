@@ -1,0 +1,172 @@
+import { describe, it, expect } from "vitest";
+import {
+  appendRow,
+  readRows,
+  ledgerFilePath,
+  computeOutcome,
+  getOutcomeClosure,
+  type LedgerIo,
+  type LedgerRecord,
+} from "./ledger.js";
+import type { TurnFacts } from "./triage.js";
+
+const now = "2026-09-17T00:00:00.000Z";
+
+const makeIo = () => {
+  const files = new Map<string, string>();
+  const dirs = new Set<string>();
+  const io: LedgerIo = {
+    existsSync: (p) => files.has(p),
+    mkdirSync: (p) => {
+      dirs.add(p);
+    },
+    appendFileSync: (p, data) => {
+      files.set(p, (files.get(p) ?? "") + data);
+    },
+    readFileSync: (p) => files.get(p) ?? "",
+  };
+  return { io, files, dirs };
+};
+
+const row = (over: Partial<LedgerRecord> = {}): LedgerRecord => ({
+  ts: now,
+  host: "codex",
+  session: "s1",
+  event: "stop",
+  rule_id: "spec-sync",
+  band: "GATE",
+  action: "stop_veto",
+  bytes_injected: 0,
+  ...over,
+});
+
+const tfacts = (over: Partial<TurnFacts> = {}): TurnFacts => ({
+  promptTokenCount: 3,
+  verbClass: "fix",
+  hasDeictic: true,
+  deicticAntecedentInLast3: false,
+  diffSize: 30,
+  touchedPaths: ["src/a.ts"],
+  specTouched: false,
+  specUntouched: true,
+  sessionHistory: [],
+  sameFailureCount: null,
+  editsSinceTest: null,
+  artifactHasStructuredAnalysis: null,
+  artifactMissingHtml: null,
+  srcChangedWithoutSpec: true,
+  substantive: true,
+  ...over,
+});
+
+describe("ledger.ledgerFilePath", () => {
+  it("uses YYYY-MM-DD date file under base dir", () => {
+    expect(ledgerFilePath("~/.harriet/ledger", new Date("2026-09-17T12:00:00Z"))).toBe(
+      "~/.harriet/ledger/2026-09-17.jsonl"
+    );
+  });
+});
+
+describe("ledger.appendRow / readRows", () => {
+  it("creates the directory and writes one JSONL row", () => {
+    const { io, dirs, files } = makeIo();
+    const p = "/tmp/x/2026-09-17.jsonl";
+    appendRow(io, p, row());
+    expect(dirs.has("/tmp/x")).toBe(true);
+    expect(files.get(p)).toBe(JSON.stringify(row()) + "\n");
+  });
+
+  it("serializes the exact snake_case spec keys", () => {
+    const { io, files } = makeIo();
+    const p = "/l.jsonl";
+    appendRow(io, p, row());
+    const obj = JSON.parse(files.get(p)!.trim());
+    expect(Object.keys(obj).sort()).toEqual(
+      ["action", "band", "bytes_injected", "event", "host", "rule_id", "session", "ts"].sort()
+    );
+  });
+
+  it("is append-only: later rows do not overwrite earlier ones", () => {
+    const { io, files } = makeIo();
+    const p = "/l.jsonl";
+    appendRow(io, p, row({ rule_id: "first" }));
+    const firstLine = files.get(p);
+    appendRow(io, p, row({ rule_id: "second" }));
+    const lines = files.get(p)!.trim().split("\n");
+    expect(lines).toHaveLength(2);
+    expect(JSON.parse(lines[0]!).rule_id).toBe("first");
+    expect(JSON.parse(lines[1]!).rule_id).toBe("second");
+    expect(files.get(p)!.startsWith(firstLine!)).toBe(true);
+  });
+
+  it("readRows returns [] for a missing file", () => {
+    const { io } = makeIo();
+    expect(readRows(io, "/nope.jsonl")).toEqual([]);
+  });
+
+  it("readRows parses valid rows and skips malformed/incomplete lines", () => {
+    const { io, files } = makeIo();
+    const p = "/l.jsonl";
+    files.set(
+      p,
+      [
+        JSON.stringify(row({ rule_id: "a" })),
+        "not-json",
+        JSON.stringify({ ts: now, session: "s1" }), // missing event
+        "",
+        JSON.stringify(row({ rule_id: "b" })),
+      ].join("\n")
+    );
+    const rows = readRows(io, p);
+    expect(rows.map((r) => r.rule_id)).toEqual(["a", "b"]);
+  });
+});
+
+describe("ledger.computeOutcome", () => {
+  it("labels a spec-sync stop_veto useful once the spec is touched", () => {
+    expect(computeOutcome(row(), tfacts({ specTouched: true, srcChangedWithoutSpec: false }))).toBe("useful");
+  });
+  it("labels it noise when the obligation is still unmet", () => {
+    expect(computeOutcome(row(), tfacts({ specTouched: false, srcChangedWithoutSpec: true }))).toBe("noise");
+  });
+  it("returns null for non-stop actions", () => {
+    expect(computeOutcome(row({ action: "inject_nudge", rule_id: "x" }), tfacts())).toBeNull();
+  });
+});
+
+describe("ledger.getOutcomeClosure", () => {
+  it("emits one follow-up outcome row per unresolved stop_veto", () => {
+    const { io, files } = makeIo();
+    const p = "/l.jsonl";
+    files.set(p, JSON.stringify(row({ rule_id: "spec-sync" })) + "\n");
+    const pending = getOutcomeClosure(io, p, { session: "s1", nextFacts: tfacts({ specTouched: true, srcChangedWithoutSpec: false }), now });
+    expect(pending).toHaveLength(1);
+    expect(pending[0]!.outcome).toBe("useful");
+    expect(pending[0]!.rule_id).toBe("spec-sync");
+    expect(pending[0]!.ts).toBe(now);
+  });
+
+  it("does not re-label a stop_veto that already has an outcome row", () => {
+    const { io, files } = makeIo();
+    const p = "/l.jsonl";
+    files.set(
+      p,
+      [JSON.stringify(row({ rule_id: "spec-sync" })), JSON.stringify(row({ rule_id: "spec-sync", outcome: "useful" }))].join("\n")
+    );
+    const pending = getOutcomeClosure(io, p, { session: "s1", nextFacts: tfacts({ specTouched: true }), now });
+    expect(pending).toHaveLength(0);
+  });
+
+  it("ignores other sessions and non-stop rows", () => {
+    const { io, files } = makeIo();
+    const p = "/l.jsonl";
+    files.set(
+      p,
+      [
+        JSON.stringify(row({ session: "other" })),
+        JSON.stringify(row({ rule_id: "nudge", action: "inject_nudge" })),
+      ].join("\n")
+    );
+    expect(getOutcomeClosure(io, p, { session: "s1", nextFacts: tfacts(), now })).toEqual([]);
+  });
+});

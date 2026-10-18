@@ -1,0 +1,27 @@
+{
+  "description": "harriet: deterministic routing around every turn (codex 0.154.0). Single handler per event = harriet. Command must be on PATH (npm link this repo, or replace with absolute dist/cli/harriet.js).",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          { "type": "command", "command": "harriet on session_start", "additionalContextLimit": 2500 }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "harriet on prompt", "timeout": 15 }] }
+    ],
+    "PreToolUse": [
+      { "matcher": "^Bash$", "hooks": [{ "type": "command", "command": "harriet on pre_bash", "timeout": 10 }] },
+      { "matcher": "apply_patch|Edit|Write", "hooks": [{ "type": "command", "command": "harriet on pre_edit", "timeout": 10 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "^Bash$", "hooks": [{ "type": "command", "command": "harriet on post_bash" }] },
+      { "matcher": "apply_patch|Edit|Write", "hooks": [{ "type": "command", "command": "harriet on post_edit" }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "harriet on stop", "timeout": 30 }] }
+    ]
+  }
+}

@@ -2,13 +2,14 @@
 
 - **ID**: SPEC-005
 - **Cluster**: Recovery
-- **Status**: Implemented (baseline)
-- **Date**: 2026-08-08
+- **Status**: Implemented (current baseline; GWT riallineati 2026-09-19)
+- **Date**: 2026-09-19
 - **Source**: reverse-engineered from code (files listed in §8)
 
 ## 1. Purpose
 Decides what the loop does after every progress evaluation: CONTINUE, REPAIR,
-RECOVER, ESCALATE, ABORT, or DONE. Also maps validation/policy failures to
+RECOVER, ESCALATE, ABORT, or DONE. DONE has priority when all registered goal
+predicates are satisfied. It also maps validation/policy failures to
 structured REPAIR feedback so the model can correct itself — always bounded by
 the budgets (SPEC-004).
 
@@ -29,12 +30,16 @@ the budgets (SPEC-004).
 ## 4. Flows
 
 ### 4.1 decide (src/recovery/controller.ts:33)
-1. `progress.status === "PROGRESS"/"STRONG_PROGRESS"` with score ≥ 0.3 → **CONTINUE**.
-2. `"LOOP"` → if `sameFailureExceeded()` → **ESCALATE** `loop detected: …`
-   else **CONTINUE** (the orchestrator already decremented the same-failure counter).
-3. `"STAGNATION"`/`"REGRESSION"` → if `recoveryAttemptsRemaining > 0` →
-   **RECOVER** (decrement), else **ESCALATE** `recovery budget exhausted`.
-4. `"NEUTRAL"` → **CONTINUE**.
+1. If `state.missingGoals.length === 0` and at least one goal predicate exists →
+   **DONE**, independently of the progress status.
+2. `PROGRESS`, `STRONG_PROGRESS`, or `NEUTRAL` → **CONTINUE**.
+3. `REGRESSION` → if `recoveryAttemptsRemaining > 0`, **RECOVER** and decrement
+   recovery budget; otherwise **ESCALATE** `recovery budget exhausted`.
+4. `STAGNATION` or `LOOP` → if `sameFailureExceeded()`, **ESCALATE** `loop detected:
+   same failure signature repeated`; otherwise, if recovery budget remains, **RECOVER**
+   and decrement it; otherwise **ESCALATE** `recovery budget exhausted`.
+
+
 
 ### 4.2 handleValidationFailure (src/recovery/controller.ts:16)
 1. Any violation with `message === "disallowed"` (policy gate) → consumes repair
@@ -60,20 +65,30 @@ signature failed N times"), and remaining budgets. Injected into the prompt as
 None — library. `recovery.level` surfaces in lens harness state and progress lines.
 
 ## 7. Acceptance criteria (Given/When/Then)
-- **G1**: Given PROGRESS status, When `decide` runs, Then the decision is
-  CONTINUE (src/recovery/controller.ts:33-36).
+- **G1**: Given PROGRESS, STRONG_PROGRESS, or NEUTRAL status and unsatisfied goals,
+  When `decide` runs, Then the decision is CONTINUE (controller.ts:33-39;
+  controller.test.ts:16-21).
 - **G2**: Given STAGNATION and `recoveryAttemptsRemaining: 1`, When `decide` runs
   twice, Then the first is RECOVER and the second is ESCALATE `recovery budget
-  exhausted` (controller.ts:38-44).
-- **G3**: Given a validation result with `message: "disallowed"`, When
+  exhausted` (controller.ts:47-56; controller.test.ts:23-38).
+- **G3**: Given REGRESSION and a recovery budget, When `decide` runs, Then it
+  returns RECOVER and decrements the recovery budget; when exhausted it returns
+  ESCALATE (controller.ts:40-45; controller.test.ts:49-58).
+- **G4**: Given LOOP with `sameFailureExceeded() === true`, When `decide` runs,
+  Then it returns ESCALATE `loop detected: same failure signature repeated`
+  before consuming recovery budget (controller.ts:47-50; controller.test.ts:40-47).
+- **G5**: Given a validation result with `message: "disallowed"`, When
   `handleValidationFailure` runs with repair budget > 0, Then REPAIR and the
-  repair budget decrements (controller.ts:16-22).
-- **G4**: Given the same disallowed violation until repair budget is exhausted,
-  When `handleValidationFailure` runs, Then ESCALATE with `policy violation:
-  repair budget exhausted` (controller.ts:16-24).
-- **G5**: Given `buildRecoveryContext(state, "REPAIR")`, When inspected, Then the
-  context has mode REPAIR, the failure, directives and budget
-  (directives.ts:21-40).
+  repair budget decrements; after exhaustion it returns ESCALATE with
+  `policy violation: repair budget exhausted` (controller.ts:16-30;
+  controller.test.ts:60-83).
+- **G6**: Given at least one goal predicate and no missing goals, When `decide`
+  runs, Then it returns DONE before inspecting progress status (controller.ts:33-35;
+  covered by the DONE branch in `decide`).
+- **G7**: Given `buildRecoveryContext(state, "REPAIR")`, When inspected, Then the
+  context projects mode, objective, facts, satisfied/missing goals, last failure,
+  directives, constraints and remaining budget (directives.ts:21-40;
+  controller.test.ts:86-94).
 
 ## 8. Key implementation map
 | Concern | File(s) |

@@ -2,12 +2,14 @@ import type { LlmInterface, LlmProposal } from "../orchestrator.js";
 import { PROPOSAL_INSTRUCTIONS, parseProposal } from "./parse.js";
 
 export interface OmlxOptions {
-  /** OpenAI-compatible base URL, e.g. http://localhost:8010/v1 */
+  /** OpenAI-compatible base URL, e.g. http://localhost:11434/v1 */
   baseUrl?: string;
   /** Model id served by oMLX, e.g. mlx-community/Qwen2.5-32B-Instruct-4bit */
   model: string;
   apiKey?: string;
   temperature?: number;
+  /** Abort/timeout guard for a single model request. */
+  timeoutMs?: number;
 }
 
 /**
@@ -16,16 +18,26 @@ export interface OmlxOptions {
  * Uses native `fetch` (Node 18+) — no runtime dependencies.
  */
 export function createOmlxLlm(opts: OmlxOptions): LlmInterface {
-  const baseUrl = (opts.baseUrl ?? "http://localhost:8010/v1").replace(/\/+$/, "");
+  const baseUrl = (opts.baseUrl ?? "http://localhost:11434/v1").replace(/\/+$/, "");
   const temperature = opts.temperature ?? 0;
+  const timeoutMs = opts.timeoutMs ?? 120_000;
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (opts.apiKey) headers.authorization = `Bearer ${opts.apiKey}`;
 
   return {
-    async plan(context: string): Promise<LlmProposal> {
+    async plan(context: string, options?: { signal?: AbortSignal }): Promise<LlmProposal> {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const onAbort = () => controller.abort();
+      if (options?.signal) {
+        if (options.signal.aborted) controller.abort();
+        else options.signal.addEventListener("abort", onAbort, { once: true });
+      }
+      try {
       const res = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
         headers,
+        signal: controller.signal,
         body: JSON.stringify({
           model: opts.model,
           messages: [
@@ -45,6 +57,10 @@ export function createOmlxLlm(opts: OmlxOptions): LlmInterface {
       };
       const content = data.choices?.[0]?.message?.content ?? "";
       return parseProposal(content);
+      } finally {
+        clearTimeout(timer);
+        options?.signal?.removeEventListener("abort", onAbort);
+      }
     },
   };
 }

@@ -11,11 +11,9 @@ Status: Open → assigned SPEC / fixed.
   (src/llm/parse.ts:1) while the orchestrator imports the same union from its
   own module; the type lives in the orchestrator, not with the parser. Circular
   but harmless. → cleanup candidate.
-- **ISSUE-002 — Trace `LLM_PROPOSAL` records no real latency/tokens** — the
-  orchestrator records `{ model: { name: "llm", latencyMs: 0, inputTokens: 0,
-  outputTokens: 0 } }` (src/orchestrator.ts:276-278): latency and token counts
-  are hard-coded 0. `summarizeTraces` therefore reports no meaningful cost data.
-  → pricing/token accounting follow-up (spec target).
+- **ISSUE-002 — Trace `LLM_PROPOSAL` token accounting** — partially fixed 2026-09-19: actual latency is now recorded;
+  Input/output token counts remain `0` because `LlmInterface` does not expose usage
+  metadata yet. Pricing and token accounting remain follow-up work.
 - **ISSUE-003 — Goal-spec re-proposal loop (fixed 2026-08-08)** — before the
   fix, a model re-proposing an identical goal_spec burned the whole turn budget
   (BUDGET_EXHAUSTED). Now redundant goal_specs (same compiled signatures) count
@@ -25,39 +23,54 @@ Status: Open → assigned SPEC / fixed.
 
 ## Recovery
 
-- **ISSUE-004 — Wall-time budget is not enforced during in-flight LLM calls** —
-  the loop checks `maxWallTimeMs` only at turn boundaries (src/orchestrator.ts:262-267);
-  a slow LLM response (> budget) is not aborted, the budget is dead on arrival
-  and the run escalates BUDGET_EXHAUSTED after the call returns. Live finding on
-  localhost oMLX (24B first response ~110s vs 120s default). Mitigated by the
-  600s lens default; a per-call deadline/abort is the real fix. → follow-up.
+- **ISSUE-004 — Wall-time budget during in-flight LLM calls** — **Fixed 2026-09-19**:
+  `Orchestrator.planWithDeadline` propagates an `AbortSignal`, enforces the absolute
+  deadline, and escalates deterministically; the oMLX adapter now honors the signal
+  and has its own per-call timeout. Generic adapters still need to honor the signal
+  for transport-level cancellation.
 - **ISSUE-005 — Nominal cost accounting** — `spendTurn`/`spendToolCall` decrement
   `estimatedCostRemaining` by exactly 1 unit each (src/recovery/budgets.ts:30-40);
   there is no real pricing model. Documented in code; acceptable for now.
 
 ## Tools
 
-- **ISSUE-006 — `tool-registry.ts` is thin** — `ToolRegistry` (src/tools/tool-registry.ts:3)
-  exists but the orchestrator uses plain `Map`s; the registry is not wired into
-  `runTurn`. → either wire it or mark deprecated.
-- **ISSUE-007 — validator `matchesType` unknown types pass** — unknown schema
-  `type` values return `true` (src/tools/validator.ts:21-22): a typo in a tool
-  schema silently accepts everything for that property. → stricter unknown-type
-  handling follow-up.
+- **ISSUE-006 — `tool-registry.ts` was thin** — **Fixed 2026-09-19**: the orchestrator
+  owns an authoritative `ToolRegistry`, registers legacy `toolMetadata` into it for
+  compatibility, and resolves metadata through the registry.
+- **ISSUE-007 — validator unknown schema types** — **Fixed 2026-09-19**: unknown
+  `type` values now fail validation instead of silently accepting the value.
 
 ## Context / memory
 
-- **ISSUE-008 — MemoryStore not wired into the loop** — `MemoryStore`
-  (src/memory/memory.ts:13) and `compileContext`'s `memory` input exist, but
-  `buildContext` always passes `memory: []` (src/orchestrator.ts:107). The memory
-  subsystem is dead code from the loop's perspective. → integration follow-up
-  (lens `/goal` does its own memory_entries persistence).
+- **ISSUE-008 — MemoryStore loop integration** — **Fixed 2026-09-19**: an optional
+  `MemoryStore` is projected into `buildContext`; the context compiler remains the
+  token-budgeted seam. Lens persistence remains a separate integration concern.
 
 ## Adapters
 
-- **ISSUE-009 — oMLX adapter: no streaming, no timeout** — `createOmlxLlm` uses
-  `stream: false` and no request timeout/abort (src/llm/omlx.ts:26-38): a hung
-  server blocks the run until the client-side socket timeout. → follow-up.
+- **ISSUE-009 — oMLX adapter streaming** — **Partially fixed 2026-09-19**:
+  per-request timeout and caller `AbortSignal` are now enforced; the adapter still
+  uses non-streaming JSON responses. Streaming remains a follow-up.
+- **ISSUE-010 — Codex Stop context used a non-supported output shape** — **Fixed
+  2026-09-28**: serializing an adapter `context` result as
+  `hookSpecificOutput.additionalContext` for the `Stop` event caused Codex to
+  reject the hook output. `Stop` now serializes context as the supported
+  `decision: "block"` + `reason` continuation shape
+  (`src/adapters/codex.ts`; `src/adapters/codex.test.ts`).
+- **ISSUE-011 — Successful test commands did not clear `test-after-edits`** —
+  **Fixed 2026-10-11**: the Codex PostToolUse Bash adapter records `test_run`
+  for successful recognized test commands, including project Make targets such
+  as `make frontend-test`. The 2026-10-07 fix recognized only an exact `make
+  test` target, so project-specific targets left verification debt open. Failed
+  commands still do not clear the debt (`src/adapters/codex.ts`;
+  `src/adapters/codex.test.ts`).
+- **ISSUE-012 — Codex PostCompact emitted an unsupported output field** — **Fixed
+  2026-10-10**: Codex rejects `hookSpecificOutput` from `PostCompact`, producing
+  `hook returned invalid PostCompact hook JSON output`. The adapter now passes
+  with common fields only; open state is restored through
+  `SessionStart(source=compact)`, whose event supports `hookSpecificOutput`
+  (`src/adapters/codex.ts`; `src/adapters/codex.test.ts`). The example hook config
+  no longer registers `PostCompact`.
 
 ## Issue-to-spec map
 
@@ -66,9 +79,12 @@ Status: Open → assigned SPEC / fixed.
 | 001 | — (cleanup) | Open |
 | 002 | — (pricing model) | Open |
 | 003 | SPEC-008 | ✅ Fixed 2026-08-08 |
-| 004 | SPEC-008 | ⚠️ Mitigated (600s default in lens); per-call deadline open |
+| 004 | SPEC-008 | ✅ Fixed 2026-09-19 (signal + deadline; generic transports must honor signal) |
 | 005 | SPEC-004 | Open (by design, nominal) |
-| 006 | SPEC-007 | Open |
-| 007 | SPEC-007 | Open |
-| 008 | SPEC-010 | Open |
-| 009 | SPEC-012 | Open |
+| 006 | SPEC-007 | ✅ Fixed 2026-09-19 |
+| 007 | SPEC-007 | ✅ Fixed 2026-09-19 |
+| 008 | SPEC-010 | ✅ Fixed 2026-09-19 |
+| 009 | SPEC-012 | ⚠️ Partial: timeout/abort fixed; streaming open |
+| 010 | — (Codex host protocol) | ✅ Fixed 2026-09-28 |
+| 011 | — (Codex verification ledger) | ✅ Fixed 2026-10-11 |
+| 012 | SPEC-013 | ✅ Fixed 2026-10-10 |

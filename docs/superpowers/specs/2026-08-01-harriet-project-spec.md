@@ -10,7 +10,7 @@ Questa spec consolida l'architettura di sistema e il design della parte critica 
 
 ## 1. Obiettivo
 
-Costruire un runtime deterministico ("harness") per agenti LLM di produzione. L'harness — non il prompt — possiede stato, validazione, budget, recovery, escalation e contesto. L'LLM propone; l'harness decide.
+Costruire un runtime deterministico ("harriet") per agenti LLM di produzione. L'harness — non il prompt — possiede stato, validazione, budget, recovery, escalation e contesto. L'LLM propone; l'harness decide.
 
 > *The model may propose. The harness decides. State and policy are authoritative outside the model context.*
 

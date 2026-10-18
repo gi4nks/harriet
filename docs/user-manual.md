@@ -1,7 +1,7 @@
-# Harness — User Manual
+# Harriet — User Manual
 
 > Deterministic execution control plane for production LLM agents.
-> *The model may propose. The harness decides.*
+> *The model may propose. Harriet decides.*
 
 ## Architecture
 
@@ -37,7 +37,7 @@ LLM plan → validate proposal → execute tool → evaluate progress → decide
 ### Setup
 
 ```ts
-import { Orchestrator, EventLog, EMPTY_BUDGET } from "harness";
+import { Orchestrator, EventLog, EMPTY_BUDGET } from "harriet";
 
 const orchestrator = new Orchestrator({
   llm: myLlmAdapter,          // LlmInterface
@@ -240,7 +240,7 @@ enforced by the harness. `estimatedCostRemaining` is enforced as a nominal accou
 `TraceRecorder` captures per-turn data (proposal, model metrics). Accessible via replay:
 
 ```ts
-import { summarizeTraces, replay } from "harness";
+import { summarizeTraces, replay } from "harriet";
 ```
 
 ### Replay

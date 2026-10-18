@@ -203,7 +203,7 @@ git commit -m "chore: scaffold harness project with canonical state types"
 `package.json`:
 ```json
 {
-  "name": "harness",
+  "name": "harriet",
   "version": "0.1.0",
   "type": "module",
   "scripts": {

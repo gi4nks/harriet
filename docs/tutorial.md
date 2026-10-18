@@ -15,7 +15,7 @@ In 10 minuti costruisci un agente LLM che cerca e prenota voli, orchestrato da *
 Ogni tool che l'agente può chiamare va dichiarato con i suoi **metadati** e il suo **esecutore**.
 
 ```ts
-import { ToolMetadata } from "harness";
+import { ToolMetadata } from "harriet";
 
 const searchFlightsMeta: ToolMetadata = {
   name: "search_flights",
@@ -56,7 +56,7 @@ Il campo `produces` dice al harness quali fact key questo tool emette. Dopo l'es
 L'LLM riceve un contesto testuale (fatti noti, goal, recovery directives) e risponde con una `LlmProposal`.
 
 ```ts
-import { LlmInterface, LlmProposal } from "harness";
+import { LlmInterface, LlmProposal } from "harriet";
 
 function createLlm(script: LlmProposal[]): LlmInterface {
   const copy = [...script];
@@ -74,7 +74,7 @@ In produzione sostituisci `plan` con una vera chiamata API (OpenAI, Anthropic, G
 
 ```
 # policy
-You propose actions only. The harness decides.
+You propose actions only. Harriet decides.
 
 # state
 {"destination":{"value":"JFK","source":"USER","confidence":"EXPLICIT",...}}
@@ -90,7 +90,7 @@ directives:
 ## Step 3 — Collega tutto nell'Orchestrator
 
 ```ts
-import { Orchestrator, EventLog, EMPTY_BUDGET } from "harness";
+import { Orchestrator, EventLog, EMPTY_BUDGET } from "harriet";
 
 const llm = createLlm([
   // 1. proponi il goal
@@ -235,7 +235,7 @@ console.log(log.all()); // array di tutti gli eventi di transizione stato
 ### Trace + Replay
 
 ```ts
-import { summarizeTraces, replay } from "harness";
+import { summarizeTraces, replay } from "harriet";
 
 // Dopo una run:
 const summary = summarizeTraces(traces);

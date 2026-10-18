@@ -36,4 +36,13 @@ describe("validateSchema", () => {
     expect(r.ok).toBe(false);
     expect(r.violations[0]?.message).toBe("type mismatch");
   });
+
+  it("rejects unknown schema types instead of silently accepting them", () => {
+    const r = validateSchema({ value: "x" }, {
+      type: "object",
+      properties: { value: { type: "typo-string" } },
+    });
+    expect(r.ok).toBe(false);
+    expect(r.violations[0]?.message).toBe("type mismatch");
+  });
 });

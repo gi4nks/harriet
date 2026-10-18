@@ -1,0 +1,170 @@
+import { describe, it, expect } from "vitest";
+import { runTurn, runTool } from "./orchestrator.js";
+import { parseRules, evaluate, type Rule } from "./policy.js";
+import type { FactInput } from "./triage.js";
+import type { LedgerRecord } from "./ledger.js";
+
+const TOOL_SRC = `- id: deny-secrets
+  when: { tool: "Bash", arg_match: "rm\\s+-rf|\\.env|docker-compose\\s+down\\s+-v" }
+  then: { action: gate_deny, reason: "Blocked by safety gate" }
+- id: loop-break
+  when: { tool: "Bash", same_failure_gte: 3 }
+  then: { action: gate_deny, reason: "3x identical failure; switch strategy" }
+- id: sanitize-write
+  when: { tool: "Write", arg_match: "secret" }
+  then: { action: gate_rewrite, rewrite_arg: "path", rewrite_value: "redacted" }
+- id: prompt-only
+  when: { band: REQUIRE }
+  then: { action: inject_nudge, text: "nope" }
+`;
+const TOOL_RULES = parseRules(TOOL_SRC).rules;
+
+const SAMPLE = `- id: spec-sync
+  when: { touched: "src/**", substantive: true, spec_untouched: true }
+  then: { action: stop_veto, obligation: "update docs/specs/SPEC-* + changelog" }
+- id: clarify-deictic
+  when: { band: REQUIRE, len_lt: 8, has_deictic: true }
+  then: { action: inject_nudge, text: "ask one question" }
+`;
+const { rules } = parseRules(SAMPLE);
+
+const gateFacts = (): FactInput => ({
+  touchedPaths: ["src/recovery/controller.ts"],
+  substantive: true,
+  specTouched: false,
+  specUntouched: true,
+  srcChangedWithoutSpec: true,
+});
+
+describe("A4 runTurn — decisions", () => {
+  it("P0 observe-only records candidates without applying them", () => {
+    const out = runTurn(
+      { prompt: "sistemalo", host: "codex", session: "s", turnId: 1 },
+      { rules, observeOnly: true },
+    );
+    expect(out.observedActions.map((a) => a.ruleId)).toEqual(["clarify-deictic"]);
+    expect(out.actions).toEqual([]);
+    expect(out.rows[0]!.action).toBe("inject_nudge");
+    expect(out.continuations).toBe(0);
+  });
+
+  it("PASS: benign turn with no matching rules emits a single pass row", () => {
+    const out = runTurn({ prompt: "ciao", host: "codex", session: "s", turnId: 1 }, { rules });
+    expect(out.band).toBe("PASS");
+    expect(out.actions).toEqual([]);
+    expect(out.rows).toHaveLength(1);
+    expect(out.rows[0]!.action).toBe("pass");
+    expect(out.rows[0]!.band).toBe("PASS");
+  });
+
+  it("REQUIRE: short deictic fires the clarify nudge", () => {
+    const out = runTurn(
+      { prompt: "sistemalo", host: "opencode", session: "s", turnId: 2, facts: { deicticAntecedentInLast3: false } },
+      { rules }
+    );
+    expect(out.band).toBe("REQUIRE");
+    expect(out.actions.map((a) => a.kind)).toEqual(["inject_nudge"]);
+    expect(out.actions[0]!.ruleId).toBe("clarify-deictic");
+  });
+
+  it("GATE: substantive src change without spec yields a stop_veto and counts a continuation", () => {
+    const out = runTurn({ prompt: "add caching", host: "codex", session: "s", turnId: 3, facts: gateFacts() }, { rules, budgets: { maxContinuations: 2 } });
+    expect(out.band).toBe("GATE");
+    expect(out.actions.map((a) => a.kind)).toContain("stop_veto");
+    expect(out.continuations).toBe(1);
+  });
+
+  it("Budget (I-5): over the continuation cap, the stop_veto is dropped and band fails open to PASS", () => {
+    const out = runTurn(
+      { prompt: "add caching", host: "codex", session: "s", turnId: 4, facts: gateFacts(), stopContinuations: 1 },
+      { rules, budgets: { maxContinuations: 1 } }
+    );
+    expect(out.actions.map((a) => a.kind)).not.toContain("stop_veto");
+    expect(out.band).toBe("PASS");
+    expect(out.continuations).toBe(0);
+    expect(out.rows[0]!.action).toBe("pass");
+  });
+
+  it("fail-open: unknown substance never gates", () => {
+    const out = runTurn({ prompt: "add caching", host: "codex", session: "s", turnId: 5, facts: { touchedPaths: ["src/a.ts"] } }, { rules });
+    expect(out.band).toBe("PASS");
+  });
+
+  it("executes actions and measures injected bytes", () => {
+    const extra: Rule[] = [
+      { id: "n", when: { band: "PASS", len_gte: 0 }, then: { action: "inject_context", text: "hello harness" } },
+    ];
+    const out = runTurn({ prompt: "ciao", host: "pi", session: "s", turnId: 6 }, { rules: extra });
+    expect(out.actions[0]!.kind).toBe("inject_context");
+    expect(out.rows.find((r) => r.action === "inject_context")!.bytes_injected).toBe(13);
+  });
+});
+
+describe("A4 runTurn — ledger wiring", () => {
+  it("appends one row per action/decision to the provided sink", () => {
+    const written: LedgerRecord[] = [];
+    runTurn({ prompt: "sistemalo", host: "codex", session: "s", turnId: 7, facts: { deicticAntecedentInLast3: false } }, {
+      rules,
+      sink: (r) => written.push(r),
+    });
+    expect(written).toHaveLength(1);
+    expect(written[0]!.host).toBe("codex");
+    expect(written[0]!.session).toBe("s");
+    expect(written[0]!.band).toBe("REQUIRE");
+    expect(written[0]!.rule_id).toBe("clarify-deictic");
+  });
+
+  it("returns rows with the exact snake_case ledger keys", () => {
+    const out = runTurn({ prompt: "ciao", host: "codex", session: "s", turnId: 8 }, { rules });
+    expect(Object.keys(out.rows[0]!).sort()).toEqual(
+      ["action", "band", "bytes_injected", "event", "host", "session", "ts"].sort()
+    );
+  });
+
+  it("throws on a malformed rules table", () => {
+    expect(() =>
+      runTurn({ prompt: "x", host: "codex", session: "s", turnId: 9 }, { rulesSource: "- id: broken\n  when: { touched: \"src/**\"\n  then: { action: stop_veto }\n" })
+    ).toThrow();
+  });
+});
+
+describe("A2+ runTool — tool-level gating (UC-4/UC-5)", () => {
+  it("denies a dangerous Bash command", () => {
+    const out = runTool({ tool: "Bash", args: { command: "rm -rf /data" }, host: "codex", session: "s", turnId: 1 }, { rules: TOOL_RULES });
+    expect(out.actions.map((a) => a.ruleId)).toEqual(["deny-secrets"]);
+    expect(out.actions[0]!.kind).toBe("gate_deny");
+    expect(out.rows[0]!.event).toBe("pre_tool");
+    expect(out.rows[0]!.action).toBe("gate_deny");
+  });
+
+  it("breaks a stagnation loop after the failure threshold", () => {
+    const out = runTool({ tool: "Bash", args: { command: "make test" }, sameFailureCount: 3, host: "codex", session: "s", turnId: 2 }, { rules: TOOL_RULES });
+    expect(out.actions.map((a) => a.ruleId)).toContain("loop-break");
+  });
+
+  it("does NOT trip the loop rule below threshold", () => {
+    const out = runTool({ tool: "Bash", args: { command: "make test" }, sameFailureCount: 2, host: "codex", session: "s", turnId: 2 }, { rules: TOOL_RULES });
+    expect(out.actions).toEqual([]);
+  });
+
+  it("rewrites args via a static patch", () => {
+    const out = runTool({ tool: "Write", args: { path: "secrets.txt" }, host: "codex", session: "s", turnId: 3 }, { rules: TOOL_RULES });
+    expect(out.actions[0]!.kind).toBe("gate_rewrite");
+    expect(out.actions[0]!.rewrite).toEqual({ key: "path", value: "redacted" });
+  });
+
+  it("bypassPermissions suppresses deny-gates (host mode read as a fact)", () => {
+    const out = runTool({ tool: "Bash", args: { command: "rm -rf /" }, permission_mode: "bypassPermissions", host: "codex", session: "s", turnId: 4 }, { rules: TOOL_RULES });
+    expect(out.actions).toEqual([]);
+  });
+
+  it("runTool ignores prompt-only rules", () => {
+    const out = runTool({ tool: "Read", args: { path: "x" }, host: "codex", session: "s", turnId: 5 }, { rules: TOOL_RULES });
+    expect(out.actions.map((a) => a.ruleId)).not.toContain("prompt-only");
+  });
+
+  it("evaluate ignores tool-only rules (no leakage into prompt turns)", () => {
+    const actions = evaluate("PASS", { promptTokenCount: 5, verbClass: null, hasDeictic: false, deicticAntecedentInLast3: null, diffSize: 0, touchedPaths: [], specTouched: false, specUntouched: true, sessionHistory: [], sameFailureCount: null, editsSinceTest: null, artifactHasStructuredAnalysis: null, artifactMissingHtml: null, srcChangedWithoutSpec: false, substantive: false }, TOOL_RULES);
+    expect(actions).toEqual([]);
+  });
+});

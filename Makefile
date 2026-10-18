@@ -2,6 +2,7 @@
 
 build:
 	npx tsc
+	chmod +x dist/cli/harriet.js
 
 typecheck:
 	npx tsc --noEmit

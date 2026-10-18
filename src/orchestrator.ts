@@ -10,6 +10,8 @@ import { compileContext } from "./context/compiler.js";
 import { buildRecoveryContext, type RecoveryMode } from "./recovery/directives.js";
 import { TraceEvent, TraceRecorder } from "./observability/trace.js";
 import { ToolMetadata } from "./tools/metadata.js";
+import { ToolRegistry } from "./tools/tool-registry.js";
+import { MemoryStore } from "./memory/memory.js";
 import { ValidationResult, validateSchema } from "./tools/validator.js";
 import { UserRequestIntent } from "./escalation/intent.js";
 import { fromBudgetExhaustion, fromNoAction, fromRecoveryReason } from "./escalation/policy.js";
@@ -22,7 +24,7 @@ export interface LlmProposal {
 }
 
 export interface LlmInterface {
-  plan(context: string): Promise<LlmProposal>;
+  plan(context: string, options?: { signal?: AbortSignal }): Promise<LlmProposal>;
 }
 
 export type RunOutcome =
@@ -37,6 +39,10 @@ export interface OrchestratorDeps {
   budgets: BudgetState;
   compileCtx?: CompileContext;
   toolMetadata: Map<string, ToolMetadata>;
+  /** Optional authoritative metadata registry; the legacy map is registered into it at construction. */
+  toolRegistry?: ToolRegistry;
+  /** Optional memory source projected into every compiled context. */
+  memory?: MemoryStore;
   /** Explicit user constraints; auto-satisfied by the harness when `fact` matches `value` (or when the fact exists, if `value` is omitted). */
   constraints?: Constraint[];
   /** Optional per-turn callback after each progress evaluation — enables live progress streaming (SPEC-105/106). */
@@ -69,11 +75,14 @@ export class Orchestrator {
   private budgets: BudgetManager;
   private recovery: RecoveryController;
   private traces = new TraceRecorder();
+  private toolRegistry: ToolRegistry;
 
   constructor(private deps: OrchestratorDeps) {
     this.stateManager = new StateManager(deps.log);
     this.budgets = new BudgetManager(deps.budgets);
     this.recovery = new RecoveryController(this.budgets);
+    this.toolRegistry = deps.toolRegistry ?? new ToolRegistry();
+    for (const metadata of deps.toolMetadata.values()) this.toolRegistry.register(metadata);
   }
 
   private satisfyGoals(state: ExecutionState): ExecutionState {
@@ -116,7 +125,7 @@ export class Orchestrator {
     const raw = compileContext({
       systemPolicy: DEFAULT_POLICY,
       stateProjection,
-      memory: [],
+      memory: this.deps.memory?.all().map((entry) => entry.content) ?? [],
       recovery,
       recentTurns,
     });
@@ -138,7 +147,20 @@ export class Orchestrator {
   }
 
   private getToolMetadata(name: string): ToolMetadata | undefined {
-    return this.deps.toolMetadata.get(name);
+    return this.toolRegistry.has(name) ? this.toolRegistry.get(name) : undefined;
+  }
+
+  private async planWithDeadline(context: string, deadlineMs: number): Promise<LlmProposal> {
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) throw new Error("model wall-time deadline exceeded");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), remaining);
+    try {
+      return await this.withDeadline(this.deps.llm.plan(context, { signal: controller.signal }), deadlineMs);
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
   }
 
   private getProducedValue(result: Record<string, unknown>, produce: string, tool: string): unknown {
@@ -279,11 +301,22 @@ export class Orchestrator {
       this.budgets.spendTurn();
       state = this.withLiveBudgets(state);
       const prevState = deepClone(state);
-      const proposal = await this.deps.llm.plan(this.buildContext(state, recentTurns, recoveryMode));
+      let proposal: LlmProposal;
+      const modelStartedAt = Date.now();
+      try {
+        proposal = await this.planWithDeadline(this.buildContext(state, recentTurns, recoveryMode), deadlineMs);
+      } catch (error) {
+        if (error instanceof Error && /wall-time deadline|aborted/i.test(error.message)) {
+          const intent = fromBudgetExhaustion("wall-time budget exhausted during model call");
+          this.record("USER_ESCALATION", { escalation: { type: intent.type, intentId: state.executionId } });
+          return { status: "ESCALATED", state: this.withLiveBudgets(state), intent };
+        }
+        throw error;
+      }
       recentTurns = [];
       recoveryMode = undefined;
       this.record("LLM_PROPOSAL", {
-        model: { name: "llm", latencyMs: 0, inputTokens: 0, outputTokens: 0 },
+        model: { name: "llm", latencyMs: Date.now() - modelStartedAt, inputTokens: 0, outputTokens: 0 },
       });
 
       if (proposal.type === "goal_spec" && proposal.spec) {

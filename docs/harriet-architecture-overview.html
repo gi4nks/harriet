@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Architecture review — Harriet</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+    </script>
+    <style>
+      :root {
+        --ink: #172033;
+        --muted: #64748b;
+        --line: #d9dee8;
+        --accent: #0f766e;
+        --accent-soft: #ecfdf5;
+        --danger: #dc2626;
+        --amber: #b45309;
+      }
+      body { background: #f7f5f0; color: var(--ink); }
+      .serif { font-family: Georgia, Cambria, "Times New Roman", serif; }
+      .diagram { min-height: 286px; position: relative; overflow: hidden; }
+      .module-box {
+        border: 1.5px solid #94a3b8; background: rgba(255,255,255,.92);
+        border-radius: .6rem; padding: .7rem .8rem; position: relative; z-index: 2;
+        box-shadow: 0 2px 8px rgba(15,23,42,.04);
+      }
+      .module-box small { display: block; color: #64748b; font-size: .62rem; letter-spacing: .12em; text-transform: uppercase; margin-bottom: .25rem; }
+      .module-box.deep { background: linear-gradient(135deg, #0f172a, #1e293b); color: white; border-color: #0f172a; box-shadow: 0 12px 24px rgba(15,23,42,.18); }
+      .module-box.deep small { color: #99f6e4; }
+      .module-box.faded { opacity: .48; border-style: dashed; }
+      .module-box.leaky { border-color: #fca5a5; }
+      .diagram-arrow { position: absolute; height: 1.5px; background: #94a3b8; transform-origin: left center; z-index: 1; }
+      .diagram-arrow::after { content: ""; position: absolute; right: -1px; top: -4px; border-left: 7px solid #64748b; border-top: 4px solid transparent; border-bottom: 4px solid transparent; }
+      .diagram-arrow.red { background: #ef4444; }
+      .diagram-arrow.red::after { border-left-color: #dc2626; }
+      .seam-line { border-left: 1.5px dashed #0f766e; }
+      .legend-line { width: 26px; border-top: 2px dashed #0f766e; display: inline-block; vertical-align: middle; }
+      .before-label { color: #b91c1c; }
+      .after-label { color: #047857; }
+      .metric { border-left: 3px solid #0f766e; }
+      .anchor { scroll-margin-top: 24px; }
+      .mermaid { background: white; border: 1px solid var(--line); border-radius: .75rem; padding: 1rem; }
+      @media (max-width: 700px) {
+        .diagram { min-height: 360px; }
+      }
+    </style>
+  </head>
+  <body class="font-sans antialiased">
+    <main class="max-w-6xl mx-auto px-5 sm:px-8 py-10 sm:py-16 space-y-12">
+      <header class="space-y-7">
+        <div class="flex flex-wrap items-center justify-between gap-4 text-xs uppercase tracking-[.18em] text-slate-500">
+          <span>Architecture review / harness</span>
+          <span>17 settembre 2026 · working tree corrente</span>
+        </div>
+        <div class="max-w-4xl space-y-4">
+          <h1 class="serif text-5xl sm:text-6xl leading-[.95] tracking-tight">Il control plane è forte.<br /><span class="text-teal-700">Il seam centrale è ancora troppo largo.</span></h1>
+          <p class="text-lg text-slate-600 max-w-3xl">Analisi architetturale del runtime deterministico: dove l’harness ha già profondità e dove la località si perde tra orchestrazione, tool, memoria, osservabilità e adattatori LLM.</p>
+        </div>
+        <div class="flex flex-wrap gap-x-6 gap-y-2 text-xs text-slate-500 border-y border-slate-200 py-3">
+          <span><i class="inline-block w-3 h-3 rounded-sm border border-slate-400 bg-white align-[-1px] mr-1"></i> module</span>
+          <span><i class="inline-block w-5 border-t-2 border-dashed border-teal-700 align-middle mr-1"></i> seam</span>
+          <span class="text-red-700"><i class="inline-block w-5 border-t-2 border-red-600 align-middle mr-1"></i> leakage</span>
+          <span><i class="inline-block w-3 h-3 rounded-sm bg-slate-900 align-[-1px] mr-1"></i> deep module</span>
+          <span class="ml-auto">Strong · Worth exploring · Speculative</span>
+        </div>
+      </header>
+
+      <section class="grid md:grid-cols-[1.15fr_.85fr] gap-5 items-stretch">
+        <div class="rounded-xl border border-slate-200 bg-white p-5 sm:p-7 space-y-4">
+          <div class="text-xs uppercase tracking-[.18em] text-teal-700">Postura attuale</div>
+          <h2 class="serif text-3xl">Un nucleo deterministico credibile, con concentrazione eccessiva in <code class="font-mono text-2xl">Orchestrator</code>.</h2>
+          <p class="text-slate-600">La regola fondamentale è rispettata: il modello propone, l’harness decide. State, validazione, progresso, recovery ed escalation sono fuori dal modello e hanno test dedicati.</p>
+          <div class="grid sm:grid-cols-3 gap-3 pt-2">
+            <div class="metric pl-3"><strong class="block text-xl">464</strong><span class="text-xs text-slate-500">righe nel ciclo principale</span></div>
+            <div class="metric pl-3"><strong class="block text-xl">1.8k</strong><span class="text-xs text-slate-500">righe implementation non-test</span></div>
+            <div class="metric pl-3"><strong class="block text-xl">18</strong><span class="text-xs text-slate-500">file di test documentati</span></div>
+          </div>
+        </div>
+        <div class="rounded-xl border border-slate-200 bg-slate-900 text-slate-100 p-5 sm:p-7">
+          <div class="text-xs uppercase tracking-[.18em] text-teal-300">Principio di lettura</div>
+          <p class="serif text-2xl leading-tight mt-4">La profondità non è quanta implementation esiste. È quanta leverage ottiene il caller da una piccola interface.</p>
+          <ul class="text-sm text-slate-300 mt-5 space-y-2">
+            <li><span class="text-teal-300">01</span> L’interfaccia è anche il test surface.</li>
+            <li><span class="text-teal-300">02</span> Il deletion test trova i pass-through.</li>
+            <li><span class="text-teal-300">03</span> Due adapter rendono reale un seam.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 space-y-4">
+        <div class="flex items-baseline justify-between gap-4">
+          <h2 class="serif text-3xl">Mappa del runtime</h2>
+          <span class="text-xs uppercase tracking-wider text-slate-400">current shape</span>
+        </div>
+        <pre class="mermaid">flowchart LR
+  U[User input] --> O[Orchestrator.runTurn]
+  O --> C[Context compiler]
+  C --> L[LLM adapter]
+  L --> P[Proposal]
+  P --> V[Schema + policy validation]
+  V --> X[Tool executor]
+  X --> S[StateManager]
+  S --> G[Progress engine]
+  G --> R[RecoveryController]
+  R --> O
+  O --> E[EventLog]
+  O --> T[TraceRecorder]
+  M[MemoryStore] -. not wired .-> C
+  TR[ToolRegistry] -. not wired .-> O
+  classDef deep fill:#0f172a,color:#fff,stroke:#0f172a;
+  classDef leak fill:#fff1f2,color:#991b1b,stroke:#dc2626,stroke-width:2px;
+  class O deep;
+  class M,TR leak;</pre>
+        <p class="text-xs text-slate-500">Le due linee rosse sono moduli pubblici presenti nel repository ma non attraversati dal loop reale: <code>src/memory/memory.ts</code> e <code>src/tools/tool-registry.ts</code>.</p>
+      </section>
+
+      <section id="candidates" class="space-y-10">
+        <div class="space-y-2">
+          <div class="text-xs uppercase tracking-[.18em] text-teal-700">Candidates</div>
+          <h2 class="serif text-4xl">Sei occasioni di deepening</h2>
+          <p class="text-slate-600 max-w-3xl">Sono proposte architetturali, non interfacce da implementare ora. Ogni card indica il seam, la locality guadagnata e la superficie di test che ne risulterebbe.</p>
+        </div>
+
+        <article id="candidate-1" class="anchor rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-sm">
+          <div class="p-5 sm:p-7 space-y-5">
+            <div class="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <div class="flex flex-wrap items-center gap-2 mb-2"><span class="rounded-full bg-emerald-100 text-emerald-800 px-2.5 py-1 text-xs font-semibold">Strong</span><span class="rounded-full bg-slate-100 text-slate-600 px-2.5 py-1 text-xs">in-process</span></div>
+                <h3 class="serif text-3xl">1. Rendere profondo il ciclo di esecuzione</h3>
+              </div>
+              <div class="text-right text-xs text-slate-500 font-mono">#candidate-1<br />priorità P0</div>
+            </div>
+            <div class="grid lg:grid-cols-[.75fr_1.25fr] gap-5 items-start">
+              <div class="space-y-4 text-sm">
+                <div><h4 class="text-xs uppercase tracking-wider text-slate-400">Files</h4><p class="font-mono text-xs leading-6 text-slate-600">src/orchestrator.ts:68–464<br />src/state/state-manager.ts<br />src/recovery/budgets.ts<br />src/state/event-log.ts<br />src/observability/trace.ts</p></div>
+                <div><h4 class="text-xs uppercase tracking-wider text-slate-400">Problem</h4><p>Il modulo <code>Orchestrator</code> coordina budget, deadline, parsing, compile, validation, execution, mapping facts, progress, recovery, trace ed escalation nello stesso implementation. È una interface esterna piccola, ma la locality interna è bassa.</p></div>
+                <div><h4 class="text-xs uppercase tracking-wider text-slate-400">Solution</h4><p>Approfondire il lifecycle di una run in un modulo deterministico che concentri transizioni, budget, deadline e decisione terminale. L’orchestrazione esterna resterebbe sottile; i moduli interni diventerebbero implementation private del lifecycle.</p></div>
+              </div>
+              <div class="space-y-2">
+                <div class="grid grid-cols-2 gap-3">
+                  <div><div class="before-label text-[11px] uppercase tracking-wider font-semibold mb-2">Before · responsabilità disperse</div><div class="diagram rounded-xl border border-red-100 bg-red-50/40 p-4"><div class="grid grid-cols-2 gap-2"><div class="module-box leaky col-span-2 text-center"><small>module</small>Orchestrator · 464 righe</div><div class="module-box text-xs"><small>state</small>StateManager</div><div class="module-box text-xs"><small>budget</small>BudgetManager</div><div class="module-box text-xs"><small>decision</small>RecoveryController</div><div class="module-box text-xs"><small>telemetry</small>TraceRecorder</div></div><div class="absolute left-1/2 top-[86px] h-24 border-l border-red-300"></div><div class="absolute left-[24%] top-[108px] w-[52%] border-t border-red-300"></div><div class="absolute left-[24%] top-[202px] w-[52%] border-t border-red-300"></div><p class="absolute bottom-3 left-4 right-4 text-center text-[11px] text-red-700">state, budget e trace hanno autorità separate</p></div></div>
+                  <div><div class="after-label text-[11px] uppercase tracking-wider font-semibold mb-2">After · lifecycle profondo</div><div class="diagram rounded-xl border border-emerald-100 bg-emerald-50/40 p-4"><div class="module-box deep h-[174px] flex flex-col justify-between"><div><small>deep module</small><strong class="text-lg">Execution lifecycle</strong></div><div class="grid grid-cols-2 gap-2 text-[11px] text-slate-300"><span class="rounded border border-slate-600 p-2">state transition</span><span class="rounded border border-slate-600 p-2">budget + deadline</span><span class="rounded border border-slate-600 p-2">decision</span><span class="rounded border border-slate-600 p-2">trace projection</span></div></div><div class="flex justify-center pt-4"><span class="seam-line h-8"></span></div><p class="text-center text-[11px] text-emerald-800">una source of truth per lifecycle</p></div></div>
+                </div>
+              </div>
+            </div>
+            <div class="grid sm:grid-cols-3 gap-3 border-t border-slate-100 pt-4 text-sm"><div><strong class="text-teal-700">Leverage</strong><br />un solo punto per terminazione e recovery</div><div><strong class="text-teal-700">Locality</strong><br />bug di stato e budget nello stesso modulo</div><div><strong class="text-teal-700">Tests</strong><br />scenari terminali testati dal seam del lifecycle</div></div>
+            <ul class="flex flex-wrap gap-2 text-xs text-slate-600"><li class="rounded bg-slate-100 px-2 py-1">elimina il doppio <code>deepClone</code></li><li class="rounded bg-slate-100 px-2 py-1">toglie <code>exec-1</code> hardcoded</li><li class="rounded bg-slate-100 px-2 py-1">riduce la mutazione fuori da StateManager</li></ul>
+          </div>
+        </article>
+
+        <article id="candidate-2" class="anchor rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-sm">
+          <div class="p-5 sm:p-7 space-y-5">
+            <div class="flex flex-wrap items-start justify-between gap-4"><div><div class="flex flex-wrap items-center gap-2 mb-2"><span class="rounded-full bg-emerald-100 text-emerald-800 px-2.5 py-1 text-xs font-semibold">Strong</span><span class="rounded-full bg-indigo-100 text-indigo-800 px-2.5 py-1 text-xs">ports &amp; adapters</span></div><h3 class="serif text-3xl">2. Approfondire il seam dei tool</h3></div><div class="text-right text-xs text-slate-500 font-mono">#candidate-2<br />priorità P0</div></div>
+            <div class="grid lg:grid-cols-[.75fr_1.25fr] gap-5 items-start"><div class="space-y-4 text-sm"><div><h4 class="text-xs uppercase tracking-wider text-slate-400">Files</h4><p class="font-mono text-xs leading-6 text-slate-600">src/orchestrator.ts:140–245, 335–417<br />src/tools/metadata.ts<br />src/tools/tool-registry.ts<br />src/tools/validator.ts</p></div><div><h4 class="text-xs uppercase tracking-wider text-slate-400">Problem</h4><p>La run riceve due <code>Map</code> parallele: executor e metadata. Il <code>ToolRegistry</code> pubblico non è wired. Retry, deadline, policy, output validation e mapping dei facts sono sparsi nell’orchestrator; <code>idempotent</code> è dichiarato ma non governa il retry.</p></div><div><h4 class="text-xs uppercase tracking-wider text-slate-400">Solution</h4><p>Concentrare il contratto completo di esecuzione tool — lookup, input/output, policy, retry, deadline e facts prodotti — dietro un seam. Gli executor in-process e quelli di test diventano adapter intercambiabili; il loop vede un risultato deterministico.</p></div></div>
+              <div class="grid grid-cols-2 gap-3"><div><div class="before-label text-[11px] uppercase tracking-wider font-semibold mb-2">Before · due map + logica leaked</div><div class="diagram rounded-xl border border-red-100 bg-red-50/40 p-4"><div class="space-y-3"><div class="module-box text-center"><small>proposal</small>tool name + args</div><div class="grid grid-cols-2 gap-2"><div class="module-box leaky text-xs"><small>map A</small>executor</div><div class="module-box leaky text-xs"><small>map B</small>metadata</div></div><div class="grid grid-cols-2 gap-2"><div class="module-box text-xs"><small>inline</small>validate + policy</div><div class="module-box text-xs"><small>inline</small>retry + deadline</div></div><div class="module-box text-center text-xs"><small>inline</small>buildToolFacts</div></div><p class="absolute bottom-3 left-4 right-4 text-center text-[11px] text-red-700">la seam è solo una convenzione tra caller</p></div></div><div><div class="after-label text-[11px] uppercase tracking-wider font-semibold mb-2">After · execution profondo</div><div class="diagram rounded-xl border border-emerald-100 bg-emerald-50/40 p-4"><div class="module-box deep h-[176px] flex flex-col justify-between"><div><small>deep module</small><strong class="text-lg">Tool execution</strong></div><div class="grid grid-cols-2 gap-2 text-[11px] text-slate-300"><span class="rounded border border-slate-600 p-2">contract + policy</span><span class="rounded border border-slate-600 p-2">retry + cancellation</span><span class="rounded border border-slate-600 p-2">output → facts</span><span class="rounded border border-slate-600 p-2">typed failure</span></div></div><div class="flex justify-between gap-3 pt-5"><div class="module-box faded text-xs w-1/2"><small>adapter</small>in-process</div><div class="module-box faded text-xs w-1/2"><small>adapter</small>test / fake</div></div></div></div></div>
+            </div><div class="grid sm:grid-cols-3 gap-3 border-t border-slate-100 pt-4 text-sm"><div><strong class="text-teal-700">Leverage</strong><br />un contratto copre ogni tool</div><div><strong class="text-teal-700">Locality</strong><br />policy e retry non si duplicano</div><div><strong class="text-teal-700">Tests</strong><br />failure e side effect al seam</div></div><ul class="flex flex-wrap gap-2 text-xs text-slate-600"><li class="rounded bg-slate-100 px-2 py-1">wire il registry reale</li><li class="rounded bg-slate-100 px-2 py-1">rispetta <code>idempotent</code></li><li class="rounded bg-slate-100 px-2 py-1">deadline con cancellazione reale</li></ul>
+          </div>
+        </article>
+
+        <article id="candidate-3" class="anchor rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-sm">
+          <div class="p-5 sm:p-7 space-y-5"><div class="flex flex-wrap items-start justify-between gap-4"><div><div class="flex flex-wrap items-center gap-2 mb-2"><span class="rounded-full bg-emerald-100 text-emerald-800 px-2.5 py-1 text-xs font-semibold">Strong</span><span class="rounded-full bg-slate-100 text-slate-600 px-2.5 py-1 text-xs">in-process</span></div><h3 class="serif text-3xl">3. Rendere autoritativo il context</h3></div><div class="text-right text-xs text-slate-500 font-mono">#candidate-3<br />priorità P1</div></div>
+            <div class="grid lg:grid-cols-[.75fr_1.25fr] gap-5 items-start"><div class="space-y-4 text-sm"><div><h4 class="text-xs uppercase tracking-wider text-slate-400">Files</h4><p class="font-mono text-xs leading-6 text-slate-600">src/orchestrator.ts:96–117<br />src/context/compiler.ts<br />src/context/projections.ts<br />src/context/token-budget.ts<br />src/memory/memory.ts</p></div><div><h4 class="text-xs uppercase tracking-wider text-slate-400">Problem</h4><p><code>buildContext</code> crea una proiezione inline mentre <code>projectCurrentState</code> è unused. Il loop passa sempre <code>memory: []</code>; retention scoring non seleziona nulla. Il TokenBudget scarta interi blocchi e conta parole, mentre <code>recentTurns</code> viene svuotato dopo ogni chiamata.</p></div><div><h4 class="text-xs uppercase tracking-wider text-slate-400">Solution</h4><p>Approfondire il modulo context come unico luogo che proietta state, recupera memoria rilevante, applica retention e compone recovery/conversation entro budget. L’orchestrator fornisce state e policy; non costruisce più testo ad hoc.</p></div></div>
+              <div class="grid grid-cols-2 gap-3"><div><div class="before-label text-[11px] uppercase tracking-wider font-semibold mb-2">Before · due proiezioni</div><div class="diagram rounded-xl border border-red-100 bg-red-50/40 p-4"><div class="space-y-4"><div class="module-box leaky text-center"><small>orchestrator</small>stateProjection inline</div><div class="grid grid-cols-2 gap-2"><div class="module-box faded text-xs"><small>dead path</small>projectCurrentState</div><div class="module-box leaky text-xs"><small>loop input</small>memory: []</div></div><div class="module-box text-center text-xs"><small>compiler</small>fits whole blocks</div></div><p class="absolute bottom-3 left-4 right-4 text-center text-[11px] text-red-700">la conoscenza del prompt è duplicata</p></div></div><div><div class="after-label text-[11px] uppercase tracking-wider font-semibold mb-2">After · prompt profondo</div><div class="diagram rounded-xl border border-emerald-100 bg-emerald-50/40 p-4"><div class="module-box deep h-[176px] flex flex-col justify-between"><div><small>deep module</small><strong class="text-lg">Context compilation</strong></div><div class="grid grid-cols-2 gap-2 text-[11px] text-slate-300"><span class="rounded border border-slate-600 p-2">canonical projection</span><span class="rounded border border-slate-600 p-2">relevant memory</span><span class="rounded border border-slate-600 p-2">priority + budget</span><span class="rounded border border-slate-600 p-2">repair context</span></div></div><div class="flex justify-center pt-4"><span class="seam-line h-8"></span></div><p class="text-center text-[11px] text-emerald-800">un solo testo, una sola policy di omissione</p></div></div></div>
+            </div><div class="grid sm:grid-cols-3 gap-3 border-t border-slate-100 pt-4 text-sm"><div><strong class="text-teal-700">Leverage</strong><br />ogni caller riceve context coerente</div><div><strong class="text-teal-700">Locality</strong><br />prompt drift concentrato in un modulo</div><div><strong class="text-teal-700">Tests</strong><br />recall e pruning verificabili insieme</div></div><ul class="flex flex-wrap gap-2 text-xs text-slate-600"><li class="rounded bg-slate-100 px-2 py-1">elimina projection duplicata</li><li class="rounded bg-slate-100 px-2 py-1">collega davvero MemoryStore</li><li class="rounded bg-slate-100 px-2 py-1">preserva recovery + recent turns</li></ul>
+          </div>
+        </article>
+
+        <article id="candidate-4" class="anchor rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-sm">
+          <div class="p-5 sm:p-7 space-y-5"><div class="flex flex-wrap items-start justify-between gap-4"><div><div class="flex flex-wrap items-center gap-2 mb-2"><span class="rounded-full bg-amber-100 text-amber-800 px-2.5 py-1 text-xs font-semibold">Worth exploring</span><span class="rounded-full bg-indigo-100 text-indigo-800 px-2.5 py-1 text-xs">local-substitutable</span></div><h3 class="serif text-3xl">4. Unificare audit e telemetry</h3></div><div class="text-right text-xs text-slate-500 font-mono">#candidate-4<br />priorità P1</div></div>
+            <div class="grid lg:grid-cols-[.75fr_1.25fr] gap-5 items-start"><div class="space-y-4 text-sm"><div><h4 class="text-xs uppercase tracking-wider text-slate-400">Files</h4><p class="font-mono text-xs leading-6 text-slate-600">src/state/event-log.ts<br />src/observability/trace.ts<br />src/observability/replay.ts<br />src/orchestrator.ts:247–253</p></div><div><h4 class="text-xs uppercase tracking-wider text-slate-400">Problem</h4><p>Esistono due vocabolari di eventi sovrapposti. <code>EventLog</code> riceve payload quasi vuoti; <code>TraceRecorder</code> è separato, privato all’orchestrator e registra latency/token a zero. <code>replay</code> invoca un handler, ma non ricostruisce state.</p></div><div><h4 class="text-xs uppercase tracking-wider text-slate-400">Solution</h4><p>Definire un record di esecuzione autorevole dal quale ottenere audit, metriche e replay come proiezioni. I sink in-memory e persistenti possono essere adapter solo quando la persistenza diventa una variazione reale.</p></div></div>
+              <div class="grid grid-cols-2 gap-3"><div><div class="before-label text-[11px] uppercase tracking-wider font-semibold mb-2">Before · due timeline</div><div class="diagram rounded-xl border border-red-100 bg-red-50/40 p-4"><div class="grid grid-cols-2 gap-2 pt-8"><div class="module-box leaky h-[145px]"><small>audit</small><strong>EventLog</strong><p class="text-[11px] mt-3 text-slate-500">state transition<br />payload minimale</p></div><div class="module-box leaky h-[145px]"><small>telemetry</small><strong>TraceRecorder</strong><p class="text-[11px] mt-3 text-slate-500">phase separate<br />latency = 0</p></div></div><div class="absolute left-[45%] top-[54px] text-red-600 text-xl">≠</div><p class="absolute bottom-3 left-4 right-4 text-center text-[11px] text-red-700">correlazione affidata al caller</p></div></div><div><div class="after-label text-[11px] uppercase tracking-wider font-semibold mb-2">After · record profondo</div><div class="diagram rounded-xl border border-emerald-100 bg-emerald-50/40 p-4"><div class="module-box deep h-[145px] mt-8"><small>deep module</small><strong class="text-lg">Execution record</strong><p class="text-[11px] text-slate-300 mt-3">eventi, correlazione, timing, outcome</p></div><div class="flex justify-between gap-2 pt-4"><div class="module-box faded text-xs w-1/2"><small>projection</small>audit</div><div class="module-box faded text-xs w-1/2"><small>projection</small>replay / metrics</div></div></div></div></div>
+            </div><div class="grid sm:grid-cols-3 gap-3 border-t border-slate-100 pt-4 text-sm"><div><strong class="text-teal-700">Leverage</strong><br />una timeline per audit e debug</div><div><strong class="text-teal-700">Locality</strong><br />phase vocabulary in un posto</div><div><strong class="text-teal-700">Tests</strong><br />replay come comportamento, non callback</div></div><ul class="flex flex-wrap gap-2 text-xs text-slate-600"><li class="rounded bg-slate-100 px-2 py-1">correla state e trace</li><li class="rounded bg-slate-100 px-2 py-1">rendi il trace osservabile</li><li class="rounded bg-slate-100 px-2 py-1">separa audit da projection</li></ul>
+          </div>
+        </article>
+
+        <article id="candidate-5" class="anchor rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-sm">
+          <div class="p-5 sm:p-7 space-y-5"><div class="flex flex-wrap items-start justify-between gap-4"><div><div class="flex flex-wrap items-center gap-2 mb-2"><span class="rounded-full bg-amber-100 text-amber-800 px-2.5 py-1 text-xs font-semibold">Worth exploring</span><span class="rounded-full bg-indigo-100 text-indigo-800 px-2.5 py-1 text-xs">ports &amp; adapters</span></div><h3 class="serif text-3xl">5. Dare profondità al seam LLM</h3></div><div class="text-right text-xs text-slate-500 font-mono">#candidate-5<br />priorità P1</div></div>
+            <div class="grid lg:grid-cols-[.75fr_1.25fr] gap-5 items-start"><div class="space-y-4 text-sm"><div><h4 class="text-xs uppercase tracking-wider text-slate-400">Files</h4><p class="font-mono text-xs leading-6 text-slate-600">src/orchestrator.ts:17–31, 279–287<br />src/llm/omlx.ts<br />src/llm/parse.ts</p></div><div><h4 class="text-xs uppercase tracking-wider text-slate-400">Problem</h4><p><code>LlmInterface.plan(context)</code> restituisce solo una proposal. Non porta timing, token o cancellazione; il wall-time non interrompe una chiamata LLM in-flight. L’adapter oMLX non ha timeout/abort e il trace scrive metriche hardcoded a zero. Il parser dipende dal tipo dichiarato nell’orchestrator.</p></div><div><h4 class="text-xs uppercase tracking-wider text-slate-400">Solution</h4><p>Approfondire l’invocazione del modello come seam che normalizza proposal, errore, deadline e metriche. oMLX e il LLM scriptato dei test diventano adapter dello stesso contratto operativo, senza spostare decisioni nel modello.</p></div></div>
+              <div class="grid grid-cols-2 gap-3"><div><div class="before-label text-[11px] uppercase tracking-wider font-semibold mb-2">Before · chiamata opaca</div><div class="diagram rounded-xl border border-red-100 bg-red-50/40 p-4"><div class="module-box leaky mt-7 text-center"><small>orchestrator</small><strong>llm.plan(context)</strong><p class="text-[11px] text-slate-500 mt-3">promise senza deadline<br />metriche sintetiche dopo</p></div><div class="absolute left-1/2 top-[132px] h-16 border-l border-red-300"></div><div class="module-box text-xs mt-14"><small>adapter</small>oMLX · fetch non cancellato</div><p class="absolute bottom-3 left-4 right-4 text-center text-[11px] text-red-700">budget scaduto, promise ancora viva</p></div></div><div><div class="after-label text-[11px] uppercase tracking-wider font-semibold mb-2">After · invocation profonda</div><div class="diagram rounded-xl border border-emerald-100 bg-emerald-50/40 p-4"><div class="module-box deep h-[145px] mt-5"><small>deep module</small><strong class="text-lg">Model invocation</strong><p class="text-[11px] text-slate-300 mt-3">deadline · abort · parse · metrics · typed failure</p></div><div class="flex justify-between gap-2 pt-4"><div class="module-box faded text-xs w-1/2"><small>adapter</small>oMLX</div><div class="module-box faded text-xs w-1/2"><small>adapter</small>scripted test</div></div></div></div></div>
+            </div><div class="grid sm:grid-cols-3 gap-3 border-t border-slate-100 pt-4 text-sm"><div><strong class="text-teal-700">Leverage</strong><br />ogni provider segue lo stesso lifecycle</div><div><strong class="text-teal-700">Locality</strong><br />timeout e parse fuori dal loop</div><div><strong class="text-teal-700">Tests</strong><br />deadline e metriche testabili senza rete</div></div><ul class="flex flex-wrap gap-2 text-xs text-slate-600"><li class="rounded bg-slate-100 px-2 py-1">chiudi ISSUE-004/009</li><li class="rounded bg-slate-100 px-2 py-1">sposta <code>LlmProposal</code> dal loop</li><li class="rounded bg-slate-100 px-2 py-1">misura il costo reale</li></ul>
+          </div>
+        </article>
+
+        <article id="candidate-6" class="anchor rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-sm">
+          <div class="p-5 sm:p-7 space-y-5"><div class="flex flex-wrap items-start justify-between gap-4"><div><div class="flex flex-wrap items-center gap-2 mb-2"><span class="rounded-full bg-slate-200 text-slate-700 px-2.5 py-1 text-xs font-semibold">Speculative</span><span class="rounded-full bg-slate-100 text-slate-600 px-2.5 py-1 text-xs">in-process</span></div><h3 class="serif text-3xl">6. Trasformare GoalSpec in un modulo semantico</h3></div><div class="text-right text-xs text-slate-500 font-mono">#candidate-6<br />priorità P2</div></div>
+            <div class="grid lg:grid-cols-[.75fr_1.25fr] gap-5 items-start"><div class="space-y-4 text-sm"><div><h4 class="text-xs uppercase tracking-wider text-slate-400">Files</h4><p class="font-mono text-xs leading-6 text-slate-600">src/dsl/goal-spec.ts<br />src/dsl/compiler.ts<br />src/progress/utility.ts<br />src/types.ts:78–90</p></div><div><h4 class="text-xs uppercase tracking-wider text-slate-400">Problem</h4><p>Parsing e compile fanno controlli diversi. Non sono verificati range dei pesi, duplicati, dipendenze mancanti o cicli; <code>goal_dependency</code> non viene bindato. <code>fact_equals</code> usa uguaglianza referenziale per valori complessi, mentre utility e <code>satisfiedGoals</code> sono due rappresentazioni della stessa verità.</p></div><div><h4 class="text-xs uppercase tracking-wider text-slate-400">Solution</h4><p>Approfondire la compilation in un piano semantico immutabile: identità, binding, tipi, dipendenze e soddisfazione devono avere una sola implementation. Il progress engine consuma quel piano, non ricostruisce la semantica.</p></div></div>
+              <div class="grid grid-cols-2 gap-3"><div><div class="before-label text-[11px] uppercase tracking-wider font-semibold mb-2">Before · semantica diffusa</div><div class="diagram rounded-xl border border-red-100 bg-red-50/40 p-4"><div class="space-y-3"><div class="module-box leaky text-center"><small>parse</small>forma JSON</div><div class="module-box text-center"><small>compile</small>predicate closures</div><div class="grid grid-cols-2 gap-2"><div class="module-box leaky text-xs"><small>state</small>satisfiedGoals</div><div class="module-box leaky text-xs"><small>progress</small>p.evaluate()</div></div></div><p class="absolute bottom-3 left-4 right-4 text-center text-[11px] text-red-700">più fonti per la stessa semantica</p></div></div><div><div class="after-label text-[11px] uppercase tracking-wider font-semibold mb-2">After · goal profondo</div><div class="diagram rounded-xl border border-emerald-100 bg-emerald-50/40 p-4"><div class="module-box deep h-[168px] mt-5 flex flex-col justify-between"><div><small>deep module</small><strong class="text-lg">Compiled goal plan</strong></div><div class="grid grid-cols-2 gap-2 text-[11px] text-slate-300"><span class="rounded border border-slate-600 p-2">validated identity</span><span class="rounded border border-slate-600 p-2">bound facts</span><span class="rounded border border-slate-600 p-2">dependency graph</span><span class="rounded border border-slate-600 p-2">utility + truth</span></div></div><p class="text-center text-[11px] text-emerald-800 pt-4">DSL → una sola semantica verificabile</p></div></div></div>
+            </div><div class="grid sm:grid-cols-3 gap-3 border-t border-slate-100 pt-4 text-sm"><div><strong class="text-teal-700">Leverage</strong><br />ogni predicato ha una semantica</div><div><strong class="text-teal-700">Locality</strong><br />correzioni DSL in un modulo</div><div><strong class="text-teal-700">Tests</strong><br />edge case prima del runtime</div></div><ul class="flex flex-wrap gap-2 text-xs text-slate-600"><li class="rounded bg-slate-100 px-2 py-1">allinea spec e codice</li><li class="rounded bg-slate-100 px-2 py-1">valida dipendenze</li><li class="rounded bg-slate-100 px-2 py-1">evita truth duplicata</li></ul>
+          </div>
+        </article>
+      </section>
+
+      <section class="rounded-2xl border-2 border-teal-700 bg-teal-50/60 p-6 sm:p-9 space-y-4" id="top-recommendation">
+        <div class="text-xs uppercase tracking-[.18em] text-teal-800">Top recommendation</div>
+        <h2 class="serif text-4xl">Iniziare da <a href="#candidate-1" class="underline decoration-teal-500 underline-offset-4">Rendere profondo il ciclo di esecuzione</a>.</h2>
+        <p class="text-lg text-slate-700 max-w-3xl">È il seam che abilita tutti gli altri: finché il lifecycle è distribuito nell’orchestrator, ogni refactor di tool, context o telemetry deve attraversare il punto più complesso del repository. Prima concentrare autorità, correlazione e terminazione; poi spostare il tool execution e il model invocation dietro seam profondi e misurabili.</p>
+        <div class="grid sm:grid-cols-3 gap-3 pt-2 text-sm"><div class="rounded-lg bg-white/70 p-3"><strong class="text-teal-800">1 · lifecycle</strong><br />una fonte per state e decisione</div><div class="rounded-lg bg-white/70 p-3"><strong class="text-teal-800">2 · tool</strong><br />policy e side effect al seam</div><div class="rounded-lg bg-white/70 p-3"><strong class="text-teal-800">3 · evidence</strong><br />audit e test sullo stesso record</div></div>
+      </section>
+
+      <section id="usage-modes" class="rounded-2xl border border-slate-200 bg-white p-6 sm:p-9 space-y-6">
+        <div class="space-y-2">
+          <div class="text-xs uppercase tracking-[.18em] text-teal-700">Modalità d’uso</div>
+          <h2 class="serif text-4xl">Che cosa puoi farci oggi</h2>
+          <p class="text-slate-600 max-w-3xl">harness non è un agente autonomo completo e non è una UI. È il control plane deterministico da mettere tra un modello, i tool e lo stato della tua applicazione.</p>
+        </div>
+        <div class="grid md:grid-cols-2 gap-4">
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2"><h3 class="font-semibold">1 · Orchestrare un agente goal-driven</h3><p class="text-sm text-slate-600">Passi facts utente, tool e un adapter LLM. Il modello propone un <code>GoalSpec</code> e poi azioni; harness valida, esegue e termina con <code>DONE</code>, <code>ESCALATED</code> o <code>ABORTED</code>.</p><p class="font-mono text-xs text-slate-500">src/orchestrator.ts · use-cases/flight-booking.ts</p></div>
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2"><h3 class="font-semibold">2 · Definire obiettivi verificabili</h3><p class="text-sm text-slate-600">Usi il DSL con sei operatori: facts esistenti/verificati, uguaglianza, entità trovate, constraints soddisfatti e dipendenze tra goal. Il modello non può dichiarare il successo: lo decide il predicate compilato.</p><p class="font-mono text-xs text-slate-500">src/dsl/goal-spec.ts · src/dsl/compiler.ts</p></div>
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2"><h3 class="font-semibold">3 · Mettere guardrail davanti ai tool</h3><p class="text-sm text-slate-600">Descrivi input/output, facts prodotti, policy, retry e idempotenza. Gli argomenti sono validati prima dell’esecuzione; l’output non diventa <code>VERIFIED</code> se non rispetta il contratto.</p><p class="font-mono text-xs text-slate-500">src/tools/metadata.ts · src/tools/validator.ts</p></div>
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2"><h3 class="font-semibold">4 · Gestire failure e recovery</h3><p class="text-sm text-slate-600">Budgeti turni LLM, tool call, repair, recovery, wall-time e loop. Gli errori possono provocare REPAIR, cambio strategia, escalation strutturata o abort deterministico.</p><p class="font-mono text-xs text-slate-500">src/recovery/budgets.ts · src/recovery/controller.ts</p></div>
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2"><h3 class="font-semibold">5 · Usarlo in CLI, TUI o backend</h3><p class="text-sm text-slate-600">Il caller decide come rendere l’outcome. Il callback <code>onTurn</code> permette di mostrare progress e recovery in tempo reale, senza mettere decisioni di sicurezza nella UI.</p><p class="font-mono text-xs text-slate-500">RunOutcome · OrchestratorDeps.onTurn</p></div>
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2"><h3 class="font-semibold">6 · Testare senza un modello reale</h3><p class="text-sm text-slate-600">Usi un LLM scriptato come adapter, l’<code>EventLog</code> per l’audit e le funzioni pure di progress/DSL/recovery per test GWT. L’adapter oMLX collega invece un server OpenAI-compatible.</p><p class="font-mono text-xs text-slate-500">src/observability · src/llm/omlx.ts · src/*/*.test.ts</p></div>
+        </div>
+        <div class="grid md:grid-cols-2 gap-4 border-t border-slate-200 pt-5">
+          <div class="rounded-xl border border-emerald-200 bg-emerald-50 p-4"><h3 class="font-semibold text-emerald-900">È già pronto per</h3><ul class="mt-2 text-sm text-emerald-950 space-y-1"><li>• agenti con tool e obiettivi osservabili;</li><li>• policy gate prima degli side effect;</li><li>• recovery budgetato e escalation verso l’utente;</li><li>• demo locali con LLM scriptato o oMLX.</li></ul></div>
+          <div class="rounded-xl border border-amber-200 bg-amber-50 p-4"><h3 class="font-semibold text-amber-900">Richiede ancora integrazione</h3><ul class="mt-2 text-sm text-amber-950 space-y-1"><li>• <code>MemoryStore</code> non è wired nel loop;</li><li>• il resume dopo <code>USER_RESPONSE</code> non è completo;</li><li>• trace e state log non sono ancora un record unico;</li><li>• l’adapter oMLX non interrompe una richiesta in-flight.</li></ul></div>
+        </div>
+      </section>
+
+      <section class="grid md:grid-cols-2 gap-5">
+        <div class="rounded-xl border border-amber-200 bg-amber-50 p-5 space-y-3"><div class="text-xs uppercase tracking-wider text-amber-800">Caveat documentale</div><p class="text-sm text-amber-950">Il report usa il working tree corrente. <code>src/llm/omlx.ts</code>, il README e il test locale indicano <code>localhost:11434/v1</code>, mentre <code>docs/specs/SPEC-012-omlx-adapter.md</code> e parte della documentazione baseline riportano ancora <code>8010/v1</code>. È drift documentale, non una nuova proposta architetturale.</p></div>
+        <div class="rounded-xl border border-slate-200 bg-white p-5 space-y-3"><div class="text-xs uppercase tracking-wider text-slate-500">Verifica</div><p class="text-sm text-slate-600">L’analisi è statica e basata sui file presenti. I comandi <code>npm test</code> e <code>npm run typecheck</code> non sono stati eseguiti con successo perché le dipendenze locali (<code>vitest</code>, <code>tsc</code>) non sono installate nello snapshot corrente.</p></div>
+      </section>
+
+      <footer class="border-t border-slate-200 pt-5 text-xs text-slate-500 flex flex-wrap justify-between gap-3"><span>harness · deterministic execution control plane</span><span>Report statico · creato il <time datetime="2026-09-17">17 settembre 2026</time> · aggiornato il <time datetime="2026-09-17">17 settembre 2026</time> · nessun file sorgente modificato</span></footer>
+    </main>
+  </body>
+</html>

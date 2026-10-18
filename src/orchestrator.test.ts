@@ -4,6 +4,7 @@ import { EventLog } from "./state/event-log.js";
 import { EMPTY_BUDGET, BudgetState, Constraint } from "./types.js";
 import { buildCompileContext } from "./dsl/compiler.js";
 import { ToolMetadata } from "./tools/metadata.js";
+import { MemoryStore } from "./memory/memory.js";
 
 const flightTool: ToolMetadata = {
   name: "search_flights",
@@ -24,6 +25,7 @@ interface MakeOpts {
   tools?: Map<string, (args: Record<string, unknown>) => Promise<Record<string, unknown>>>;
   onPlan?: (context: string) => void;
   constraints?: Constraint[];
+  memory?: MemoryStore;
 }
 
 function makeOrchestrator(proposals: ProposalFn[], opts: MakeOpts = {}) {
@@ -57,6 +59,7 @@ function makeOrchestrator(proposals: ProposalFn[], opts: MakeOpts = {}) {
     compileCtx,
     toolMetadata: new Map(toolMetadata.map((meta) => [meta.name, meta])),
     constraints: opts.constraints,
+    memory: opts.memory,
   } as never);
 }
 
@@ -278,6 +281,19 @@ describe("Orchestrator", () => {
     if (out.status === "DONE") {
       expect(out.state.budgets.modelTurnsRemaining).toBe(18);
     }
+  });
+
+  it("projects retained memory into the model context", async () => {
+    const memory = new MemoryStore();
+    memory.put({ id: "decision-1", cls: "DECISION", content: "Use the safe staging endpoint", createdAt: 0, lastAccessedAt: 0 });
+    const contexts: string[] = [];
+    const o = makeOrchestrator([async () => ({ type: "reply" })], {
+      memory,
+      budgets: { modelTurnsRemaining: 1 },
+      onPlan: (context) => contexts.push(context),
+    });
+    await o.runTurn({ destination: "LAX" });
+    expect(contexts[0]).toContain("Use the safe staging endpoint");
   });
 
   it("feeds validation feedback into the next repair turn", async () => {

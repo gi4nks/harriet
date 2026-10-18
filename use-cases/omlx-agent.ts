@@ -6,7 +6,7 @@
  * fetch nativo di Node 18+.
  *
  * Configurazione (default = la stessa usata da homo):
- *   OMLX_BASE_URL=http://localhost:8010/v1
+ *   OMLX_BASE_URL=http://localhost:11434/v1
  *   OMLX_MODEL=mlx-community/Qwen2.5-32B-Instruct-4bit
  *   OMLX_API_KEY=<la tua key oMLX>
  *
@@ -27,7 +27,7 @@ import {
 import { createOmlxLlm } from "../src/llm/omlx.js";
 
 // ── configurazione ────────────────────────────────────────────────
-const OMLX_BASE_URL = process.env.OMLX_BASE_URL ?? "http://localhost:8010/v1";
+const OMLX_BASE_URL = process.env.OMLX_BASE_URL ?? "http://localhost:11434/v1";
 const OMLX_MODEL = process.env.OMLX_MODEL ?? "mlx-community/Qwen2.5-32B-Instruct-4bit";
 const OMLX_API_KEY = process.env.OMLX_API_KEY ?? "";
 

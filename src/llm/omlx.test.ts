@@ -43,7 +43,7 @@ describe("createOmlxLlm", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const llm = createOmlxLlm({
-      baseUrl: "http://localhost:8010/v1",
+      baseUrl: "http://localhost:11434/v1",
       model: "mlx-community/Qwen2.5-32B-Instruct-4bit",
       apiKey: "test-key",
     });
@@ -51,7 +51,7 @@ describe("createOmlxLlm", () => {
 
     expect(proposal).toEqual({ type: "tool_call", tool: "lookup_weather", args: { city: "Zurich" } });
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("http://localhost:8010/v1/chat/completions");
+    expect(url).toBe("http://localhost:11434/v1/chat/completions");
     expect(init.headers).toMatchObject({ authorization: "Bearer test-key" });
     const body = JSON.parse(String(init.body));
     expect(body.model).toBe("mlx-community/Qwen2.5-32B-Instruct-4bit");
@@ -63,5 +63,13 @@ describe("createOmlxLlm", () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 401, text: async () => "unauthorized" })));
     const llm = createOmlxLlm({ model: "m" });
     await expect(llm.plan("ctx")).rejects.toThrow(/401/);
+  });
+
+  it("aborts a hung request at the per-call timeout", async () => {
+    vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => new Promise((_, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    })));
+    const llm = createOmlxLlm({ model: "m", timeoutMs: 5 });
+    await expect(llm.plan("ctx")).rejects.toThrow(/aborted|AbortError/);
   });
 });
