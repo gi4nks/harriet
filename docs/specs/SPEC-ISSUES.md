@@ -72,6 +72,23 @@ Status: Open → assigned SPEC / fixed.
   (`src/adapters/codex.ts`; `src/adapters/codex.test.ts`). The example hook config
   no longer registers `PostCompact`.
 
+## Policy configuration and operations
+
+- **ISSUE-013 — No disabled-only rule override** — **Fixed 2026-10-19**:
+  policy files could add/replace rules by ID but could not remove a built-in
+  while retaining the rest of the defaults. `enabled: false` now removes that
+  rule from the effective set, including an override containing only `id` and
+  `enabled` (`src/core/policy.ts`, `src/core/rule-source.ts`).
+- **ISSUE-014 — Project policy discovery differed by host** — **Fixed
+  2026-10-19**: Codex, Pi, and OpenCode now use the same built-in → global →
+  project resolver. Project policy overlays the effective global rules by ID;
+  `.harriet.yaml` is preferred over `rules.yaml` (`src/config/rules.ts`, host
+  adapters, `src/cli/harriet.ts`).
+- **ISSUE-015 — Active policy and ledger were hard to inspect** — **Fixed
+  2026-10-19**: added `harriet rules` to show loaded sources and effective rules,
+  and `harriet log` to show the latest non-pass rows
+  (`src/cli/harriet.ts`).
+
 ## Issue-to-spec map
 
 | Issue | Spec (fix target) | Status |
@@ -88,3 +105,6 @@ Status: Open → assigned SPEC / fixed.
 | 010 | — (Codex host protocol) | ✅ Fixed 2026-09-28 |
 | 011 | — (Codex verification ledger) | ✅ Fixed 2026-10-11 |
 | 012 | SPEC-013 | ✅ Fixed 2026-10-10 |
+| 013 | SPEC-014 | ✅ Fixed 2026-10-19 |
+| 014 | SPEC-014 | ✅ Fixed 2026-10-19 |
+| 015 | SPEC-014 | ✅ Fixed 2026-10-19 |

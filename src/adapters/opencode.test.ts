@@ -1,4 +1,7 @@
 import { describe, it, expect } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createHarriet, type OCHarnessDeps } from "./opencode.js";
 import type { LedgerRecord } from "../core/ledger.js";
 
@@ -71,6 +74,23 @@ describe("opencode adapter — tool.execute.before", () => {
     const out = { args: { command: "make test" } };
     expect(() => createHarriet(mkDeps())["tool.execute.before"]({ tool: "Bash", sessionID: "s" }, out)).not.toThrow();
     expect(out.args).toEqual({ command: "make test" });
+  });
+
+  it("loads project policy from the configured working directory", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "harriet-opencode-policy-"));
+    try {
+      writeFileSync(join(cwd, ".harriet.yaml"), `- id: project-deploy
+  when: { tool: "Bash", arg_match: "deploy prod" }
+  then: { action: gate_deny, reason: "project policy" }
+`);
+      const hooks = createHarriet(mkDeps({ cwd, rulesSource: RULES }));
+      expect(() => hooks["tool.execute.before"](
+        { tool: "Bash", sessionID: "s" },
+        { args: { command: "deploy prod" } },
+      )).toThrow("project policy");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 });
 

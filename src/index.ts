@@ -33,6 +33,7 @@ export * from "./core/defaults.js";
 export * from "./core/facts-cache.js";
 export * from "./core/lint.js";
 export * from "./core/rule-source.js";
+export * from "./config/rules.js";
 export * from "./adapters/codex.js";
 export * from "./adapters/opencode.js";
 export * from "./adapters/pi.js";

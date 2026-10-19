@@ -45,7 +45,7 @@ no LLM calls. Documentation: `docs/architecture.md`, `docs/tutorial.md`, and
 
 ## Testing
 
-- 314 Vitest tests across 31 files (`npm test`, verified 2026-10-18). Orchestrator tests
+- 324 Vitest tests across 32 files (`npm test`, verified 2026-10-19). Orchestrator tests
   use scripted `LlmProposal[]`; LLM tests mock `fetch`.
 - Add a test for every new policy path. `npx tsc --noEmit` is clean.
 
@@ -93,3 +93,4 @@ no LLM calls. Documentation: `docs/architecture.md`, `docs/tutorial.md`, and
 | 2026-10-11 | `test-after-edits` fix: recognize Make targets with test prefixes/suffixes such as `make frontend-test`, avoiding nudges after successful suites; aligned README and ISSUE-011 (TypeScript, Vitest, Codex hooks; `src/adapters/codex.ts`, `src/adapters/codex.test.ts`, `README.md`, `docs/specs/SPEC-ISSUES.md`) |
 | 2026-10-18 | Renamed product, package and CLI to Harriet; updated adapters, storage and guides. |
 | 2026-10-18 | Prepared the public Gitea repository: complete project README, architecture aligned with real modules, local session data excluded. |
+| 2026-10-19 | Policy customization and inspection: disable rules by ID, layer project policy for Codex/Pi/OpenCode, and add `harriet rules` / `harriet log` (TypeScript, Vitest; `src/core/policy.ts`, `src/core/rule-source.ts`, `src/config/`, adapters, CLI, docs). |

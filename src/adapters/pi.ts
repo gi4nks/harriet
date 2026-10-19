@@ -1,4 +1,6 @@
 import { runTurn, runTool } from "../core/orchestrator.js";
+import { loadRuleConfig } from "../config/rules.js";
+import { DEFAULT_RULES_SOURCE } from "../core/defaults.js";
 import type { Rule, Action } from "../core/policy.js";
 import type { FactInput } from "../core/triage.js";
 import type { LedgerRecord } from "../core/ledger.js";
@@ -26,6 +28,7 @@ export interface PiApi {
 export interface PiDeps {
   rules?: Rule[];
   rulesSource?: string;
+  cwd?: string | (() => string);
   now?: string;
   collect?: (info: { prompt: string; sessionID?: string }) => FactInput;
   sessionId?: (ctx?: PiCtx) => string;
@@ -37,7 +40,14 @@ export interface PiDeps {
   observeOnly?: boolean;
 }
 
-const coreDeps = (deps: PiDeps) => ({ rules: deps.rules, rulesSource: deps.rulesSource, observeOnly: deps.observeOnly });
+const coreDeps = (deps: PiDeps) => {
+  if (deps.rules) return { rules: deps.rules, observeOnly: deps.observeOnly };
+  const globalSource = deps.rulesSource === DEFAULT_RULES_SOURCE ? undefined : deps.rulesSource;
+  const cwd = typeof deps.cwd === "function" ? deps.cwd() : deps.cwd ?? process.cwd();
+  const config = loadRuleConfig({ cwd, globalSource });
+  if (config.errors.length) throw new Error(`invalid rules: ${config.errors.join("; ")}`);
+  return { rules: config.rules, observeOnly: deps.observeOnly };
+};
 const sessionFor = (deps: PiDeps, ctx?: PiCtx): string => deps.sessionId?.(ctx) ?? "";
 
 function anchored(a: Action): string {

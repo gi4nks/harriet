@@ -26,6 +26,7 @@ Observability (trace/replay) · Adapters (oMLX).
 | SPEC-011 | Observability: trace & replay | Observability | **Implemented (baseline)** — TraceRecorder phases, summarizeTraces, replay | replay.test |
 | SPEC-012 | oMLX adapter | Adapters | **Implemented (baseline)** — zero-dep OpenAI-compatible client (localhost:11434/v1) | omlx.test |
 | SPEC-013 | Codex hook protocol | Adapters | **Implemented** — serialize only event-supported fields; restore post-compaction state via `SessionStart(source=compact)` | codex.test |
+| SPEC-014 | Policy configuration and CLI inspection | Policy / Adapters / CLI | **Implemented** — `enabled: false`, global/project rule layers, `harriet rules` and `harriet log` | rule-source, config/rules, cli, Pi/OpenCode adapter tests |
 
 ## Cross-cutting findings (SPEC-ISSUES.md)
 

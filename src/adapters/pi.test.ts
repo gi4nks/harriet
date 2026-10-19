@@ -1,4 +1,7 @@
 import { describe, it, expect } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { registerPiExtension, type PiDeps, type PiApi } from "./pi.js";
 import type { FactInput } from "../core/triage.js";
 
@@ -91,6 +94,23 @@ describe("pi adapter — tool_call", () => {
   });
   it("passes a harmless call", () => {
     expect(harness().handlers.tool_call({ tool: "Bash", input: { command: "ls" } })).toBeUndefined();
+  });
+
+  it("loads project policy from the active working directory", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "harriet-pi-policy-"));
+    try {
+      writeFileSync(join(cwd, ".harriet.yaml"), `- id: project-deploy
+  when: { tool: "Bash", arg_match: "deploy prod" }
+  then: { action: gate_deny, reason: "project policy" }
+`);
+      const h = harness({ cwd, rulesSource: RULES });
+      expect(h.handlers.tool_call({ tool: "Bash", input: { command: "deploy prod" } })).toEqual({
+        block: true,
+        reason: "project policy",
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 });
 

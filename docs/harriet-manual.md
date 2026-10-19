@@ -258,6 +258,13 @@ Expected lint output:
 {"ok":true,"issues":[]}
 ```
 
+Use the operator commands to inspect the active policy and recent actions:
+
+```bash
+harriet rules   # loaded source paths, active rule IDs, triggers, and actions
+harriet log     # latest 15 non-pass entries from today's ledger
+```
+
 Full repository verification:
 
 ```bash
@@ -412,21 +419,21 @@ The fast cache for prompt-time facts is separate:
 
 ## 7. Active Rules and Default Policy
 
-Built-in rules are defined in `src/core/defaults.ts`. There is currently no
-`~/.harriet/rules.yaml` or checkout-local `rules.yaml`, so Codex hooks load the
-built-in policy. If a custom file exists, the Codex CLI uses the first one
-found in this order:
+Built-in rules are defined in `src/core/defaults.ts`. The effective policy is
+resolved in layers:
 
-1. `~/.harriet/rules.yaml`
-2. `rules.yaml` in the current working directory
-3. Built-in policy if neither file exists
+1. Built-in policy.
+2. Optional global policy at `~/.harriet/rules.yaml`.
+3. Optional project policy at `.harriet.yaml` or `rules.yaml` in the active
+   project directory (`.harriet.yaml` takes precedence when both exist).
 
-The selected file replaces the defaults unless it starts with
-`# extends: defaults`; in that case it adds or overrides rules while retaining
-the other built-ins. A global file takes precedence over a checkout-local
-file. This lookup is implemented by the Codex CLI. OpenCode and Pi adapters
-load the global file if present, otherwise they use the defaults; they do not
-support a repository-level `rules.yaml`.
+A global file replaces the built-ins unless it starts with
+`# extends: defaults`; with that directive it adds or overrides rules by ID.
+Project policy overlays the effective global policy by ID, so project-specific
+rules do not erase personal global rules. Codex resolves the project directory
+from the hook process. Pi and OpenCode adapters accept an explicit `cwd` and
+otherwise use the host process working directory. Integrations should supply
+the project directory when it differs from the process working directory.
 
 | ID | Trigger | Effective action |
 |---|---|---|
@@ -452,13 +459,10 @@ OpenCode and Pi use a weaker nudge/debt mechanism.
 
 ## 8. Create and Edit Rules
 
-For a global personal policy, create `~/.harriet/rules.yaml`; it is read by the
-Codex CLI and OpenCode/Pi adapters. Only the Codex CLI also supports a
-working-directory `rules.yaml` when no global file exists. A custom file
-replaces the full rule set unless its first line contains
-`# extends: defaults`. With this directive, built-in rules remain active; you
-can add rules with new IDs or override a built-in by reusing its ID. A custom
-rule replaces the built-in in its existing position.
+For a global personal policy, create `~/.harriet/rules.yaml`. All host paths
+use the same global/project layering rules. To retain built-ins, put
+`# extends: defaults` at the start of the global file. Project rules override
+the effective policy by ID and do not replace it.
 
 YAML changes are read by the next Codex hook. Restart OpenCode or Pi after
 editing the global file because those adapters read it at startup.
@@ -478,8 +482,70 @@ customize:
   then: { action: gate_deny, reason: "Production namespace deletion is blocked" }
 ```
 
-The same directive works for Codex, OpenCode, and Pi. `harriet lint` checks the
-resulting effective policy, including defaults and overrides.
+To disable built-in rules without copying their full definitions, add
+disabled-only overrides:
+
+```yaml
+# extends: defaults
+- id: spec-sync
+  enabled: false
+- id: feature-report
+  enabled: false
+```
+
+`enabled` defaults to `true`. Disabled rules are removed from the effective
+policy, and `harriet rules` lists only rules that can currently fire.
+
+The same policy format works for Codex, OpenCode, and Pi. `harriet lint` checks
+the effective policy, including layers and disabled rules.
+
+### Recommended personal defaults
+
+The built-in `spec-sync` and `feature-report` rules are useful in Harriet's own
+repository, but can be noisy in unrelated projects. A personal global policy
+can disable those two while retaining the other built-ins, including the
+destructive-command and secret-read gates, `loop-break`, and
+`completion-verification`:
+
+```yaml
+# ~/.harriet/rules.yaml
+# extends: defaults
+- id: spec-sync
+  enabled: false
+- id: feature-report
+  enabled: false
+```
+
+To keep `spec-sync` enabled only in the Harriet repository, create
+`/Users/gianluca/Projects/github/gi4nks/harriet/rules.yaml` with the project
+override below:
+
+```yaml
+# extends: defaults
+- id: spec-sync
+  enabled: true
+  when: { touched: "src/**", substantive: true, spec_untouched: true }
+  then: { action: stop_veto, reason: "Update the relevant specification and the AGENTS.md change log, then stop." }
+```
+
+The project file overlays the global policy by ID. Since the global disabled
+entry removes `spec-sync`, restore it with its full `when` and `then`
+definition; an `enabled: true` entry containing only the ID is not sufficient.
+The `# extends: defaults` comment is harmless in a project file: project rules
+always overlay the global effective policy. If `.harriet.yaml` also exists in
+the project, it takes precedence over `rules.yaml`.
+
+The retained rules still depend on the host integration invoking Harriet for
+the relevant event. The defaults retained by this example include
+`deny-secrets` (blocks `rm -rf` and `docker-compose down -v`),
+`deny-env-read`/`deny-env-read-tool` (recognized shell and Read-tool attempts
+to access `.env` or environment values), `deny-force-push` (detected
+`git push --force`/`-f`), and `loop-break` (blocks after three identical Bash
+failures). `test-after-edits` and `completion-verification` also remain active.
+In particular, `completion-verification` is a Codex stop-veto; Pi and
+OpenCode use their weaker host-specific nudge/debt behavior. These policies
+are not a sandbox and cannot intercept events the host does not send to
+Harriet.
 
 To change a built-in rule for every environment using this checkout, edit
 `src/core/defaults.ts` and rebuild with `make build`. Codex loads the CLI for
@@ -494,9 +560,9 @@ Each rule has an identifier, a `when` condition, and a `then` action:
   then: { action: gate_deny, reason: "Production namespace deletion is blocked" }
 ```
 
-To edit a rule, change its fields. To remove it, delete the entire block. To
-add a rule, insert a block with a new `id`. In a custom file, also copy every
-built-in rule you want to keep: there is no automatic merge.
+To edit a rule, change its fields. To remove a built-in while extending the
+defaults, use `enabled: false`; to add a rule, insert a block with a new `id`.
+A project policy overlays the global effective policy by ID.
 
 ### `when` Conditions
 

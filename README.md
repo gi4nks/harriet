@@ -83,27 +83,87 @@ make build
 
 ## Policy configuration
 
-The Codex CLI loads rules in this order:
+Harriet builds an effective policy from built-ins, an optional global policy,
+and an optional project policy. The global file is `~/.harriet/rules.yaml`.
+The project file is `.harriet.yaml` (preferred) or `rules.yaml` in the active
+project directory. The Codex CLI discovers its working directory directly; Pi
+and OpenCode adapters use their configured `cwd` or the host process working
+directory.
 
-1. `~/.harriet/rules.yaml`
-2. `rules.yaml` in the current working directory
-3. Harriet's built-in defaults
+The global file keeps the existing replacement behavior unless it starts with
+the directive below. Project policy always overlays the effective global
+policy by rule ID, so a project can add or override rules without dropping
+personal defaults. If both project filenames exist, `.harriet.yaml` wins.
 
-The OpenCode and Pi adapters use the global policy or built-in defaults; they
-do not load a repository-local `rules.yaml` in the current implementation.
-
-To extend the defaults, start a policy file with:
+To extend the built-ins in the global file, start it with:
 
 ```yaml
 # extends: defaults
 ```
 
 Rules can then be added or overridden by ID. Without that directive, a custom
-file replaces the default rules. Validate a policy before using it:
+global file replaces the built-ins. Project rules overlay the global policy.
+Use `enabled: false` to remove a rule from the effective policy:
+
+```yaml
+# ~/.harriet/rules.yaml
+# extends: defaults
+- id: spec-sync
+  enabled: false
+```
+
+For a personal setup, you can disable Harriet-repository conventions globally
+while retaining the safety and verification defaults. Then add a project-level
+`rules.yaml` in the Harriet repository to restore `spec-sync` there:
+
+```yaml
+# ~/.harriet/rules.yaml
+# extends: defaults
+- id: spec-sync
+  enabled: false
+- id: feature-report
+  enabled: false
+```
+
+```yaml
+# /Users/gianluca/Projects/github/gi4nks/harriet/rules.yaml
+# extends: defaults
+- id: spec-sync
+  enabled: true
+  when: { touched: "src/**", substantive: true, spec_untouched: true }
+  then: { action: stop_veto, reason: "Update the relevant specification and the AGENTS.md change log, then stop." }
+```
+
+The project rule replaces the global rule with the same ID. Because a disabled
+rule is removed from the effective policy, `enabled: true` must include the
+rule's `when` and `then` definition. Keep only one project policy file:
+`.harriet.yaml` takes precedence over `rules.yaml` when both exist. With this
+example, built-in safety gates, `loop-break`, and `completion-verification`
+remain enabled globally; Harriet-specific spec synchronization applies only
+inside this repository. These rules act only at events connected by the host
+adapter, and their enforcement strength depends on the host. The retained
+defaults include `deny-secrets` (`rm -rf` and `docker-compose down -v`),
+`deny-env-read`/`deny-env-read-tool` (recognized `.env` and environment reads),
+`deny-force-push` (detected `git push --force`/`-f`), and `loop-break` (blocks
+after three identical Bash failures). `test-after-edits` and
+`completion-verification` remain active too; the stop-veto behavior is
+strongest in Codex, while Pi and OpenCode use their host-specific nudges.
+
+Inspect and validate the effective policy from the project directory:
 
 ```bash
-harriet lint ~/.harriet/rules.yaml
+harriet rules
+harriet lint
+harriet log
 ```
+
+`harriet rules` shows the loaded sources and active triggers/actions. `harriet
+log` displays the latest non-pass entries from today's ledger. `harriet lint`
+checks the effective policy; pass a file path to lint a specific policy file.
+
+The Codex CLI and all three host adapters use the same layer resolver. Adapter
+integrations should provide the active project directory when it differs from
+the host process working directory.
 
 The CLI stores its ledger under `~/.harriet/ledger/`, split by date. Treat the
 ledger as local operational data; inspect retention and permissions for your

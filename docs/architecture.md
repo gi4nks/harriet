@@ -96,11 +96,15 @@ actions supported by its host protocol. Session deduplication avoids repeating
 selected actions, while continuation and byte budgets limit repeated
 intervention.
 
-Rules can be loaded from a user policy file. The Codex CLI resolves
-`~/.harriet/rules.yaml`, then a repository-local `rules.yaml`, then built-in
-defaults. The current OpenCode and Pi paths use a global policy or defaults;
-they do not load repository-local rules. `# extends: defaults` opts into
-extending or overriding built-ins; otherwise a supplied policy replaces them.
+Rules are resolved as built-ins, optional global policy, then optional project
+overrides. The global file is `~/.harriet/rules.yaml`; it replaces built-ins
+unless it begins with `# extends: defaults`. Project policy is `.harriet.yaml`
+(preferred) or `rules.yaml` in the active project directory and overlays the
+effective policy by rule ID. Codex, Pi, and OpenCode use the same resolver; Pi
+and OpenCode integrations should supply `cwd` when the host process directory
+is not the project directory. A rule can be removed from the effective set
+with a disabled-only `enabled: false` override. `harriet rules`, `harriet log`,
+and `harriet lint` expose the loaded policy and recent decisions to operators.
 
 ### Observe-only rollout
 

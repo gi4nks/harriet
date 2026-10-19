@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A practical guide to Harriet and the Codex hooks configured on this machine.">
+  <title>Harriet: What It Does and What the Agent Can Do</title>
+  <style>
+    :root { color-scheme: light; --ink:#172334; --muted:#5d6b7c; --line:#dce4ed; --blue:#2459a6; --pale:#edf4fc; --green:#176744; --green-bg:#eaf7f0; --red:#9b3a34; --red-bg:#fff0ee; --amber:#855700; --amber-bg:#fff6df; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:#f4f6f9; color:var(--ink); font:16px/1.62 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+    main { max-width:1000px; margin:38px auto; padding:0 24px 64px; }
+    header { padding:38px 42px; border-radius:20px; color:white; background:linear-gradient(132deg,#142a47,#2866ad); box-shadow:0 12px 35px #17233420; }
+    header .eyebrow { color:#bdd8f8; text-transform:uppercase; font-weight:750; font-size:12px; letter-spacing:.12em; }
+    h1 { margin:8px 0 12px; max-width:740px; font-size:clamp(32px,5vw,48px); line-height:1.1; letter-spacing:-.03em; }
+    header p { margin:0; max-width:780px; color:#e4effc; font-size:18px; }
+    .meta { margin-top:20px; color:#cfdef0; font-size:13px; }
+    section,.callout { margin-top:22px; padding:25px 30px; border:1px solid var(--line); border-radius:15px; background:#fff; }
+    h2 { margin:0 0 13px; font-size:23px; line-height:1.25; }
+    h3 { margin:18px 0 5px; font-size:17px; }
+    p { margin:8px 0; }
+    code { padding:2px 6px; border-radius:5px; background:#eef1f5; font:.9em ui-monospace,SFMono-Regular,monospace; overflow-wrap:anywhere; }
+    pre { overflow:auto; padding:16px; border-radius:10px; background:#172334; color:#edf4fc; line-height:1.5; }
+    pre code { padding:0; background:transparent; color:inherit; }
+    .label { display:inline-block; margin-bottom:5px; color:var(--blue); font-size:12px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }
+    .fact { background:var(--pale); border-color:#cadcf1; }
+    .warn { background:var(--amber-bg); border-color:#eed99f; }
+    .ok { background:var(--green-bg); border-color:#c9e7d5; }
+    .risk { background:var(--red-bg); border-color:#f0cfca; }
+    .warn .label { color:var(--amber); } .ok .label { color:var(--green); } .risk .label { color:var(--red); }
+    .flow { display:grid; grid-template-columns:repeat(5,1fr); gap:9px; margin:18px 0 4px; }
+    .flow div { min-height:90px; padding:13px; border:1px solid #ccdaeb; border-radius:11px; background:#f7faff; }
+    .flow b { display:block; color:var(--blue); font-size:14px; }
+    .flow span { display:block; margin-top:4px; color:var(--muted); font-size:13px; line-height:1.4; }
+    table { width:100%; margin:14px 0 4px; border-collapse:collapse; font-size:14px; }
+    th,td { padding:11px 10px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+    th { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.05em; }
+    td:first-child { white-space:nowrap; font-weight:700; }
+    ul,ol { padding-left:22px; } li { margin:6px 0; }
+    .columns { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+    .columns article { padding:17px 19px; border:1px solid var(--line); border-radius:12px; background:#fff; }
+    .columns h3 { margin-top:0; }
+    .small { color:var(--muted); font-size:14px; }
+    footer { margin:20px 4px; color:var(--muted); font-size:13px; }
+    @media(max-width:720px) { main{margin:18px auto;padding:0 14px 40px} header{padding:28px 24px} section,.callout{padding:21px 20px}.flow{grid-template-columns:1fr}.columns{grid-template-columns:1fr} table{font-size:13px} td:first-child{white-space:normal} }
+    @media print { body{background:white} main{margin:0 auto} header{print-color-adjust:exact} section,.callout{break-inside:avoid} }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow">Operator guide · local configuration</div>
+    <h1>Harriet: What It Does and What the Agent Can Do</h1>
+    <p>A practical explanation of <code>~/.codex/hooks.json</code>: when Harriet is called, what it can block or merely suggest, and what remains under the agent host’s control.</p>
+    <div class="meta">Verified October 19, 2026 · Harriet 0.1.0 · local checkout · no configuration changed</div>
+  </header>
+
+  <div class="callout fact">
+    <div class="label">Short answer</div>
+    <p><strong>Harriet is agent-agnostic.</strong> Its core evaluates facts and policy; an adapter translates host events and decisions into that host’s protocol. Codex, OpenCode, and Pi can connect to the same policy engine. Harriet is not another model and does not perform the work itself: it can add context, record outcomes, or block an action when a rule matches.</p>
+  </div>
+
+  <section>
+    <h2>The flow, in plain language</h2>
+    <div class="flow">
+      <div><b>1 · You ask</b><span>The request reaches the agent host.</span></div>
+      <div><b>2 · The agent proposes</b><span>It decides whether to read, edit, or run a command.</span></div>
+      <div><b>3 · The adapter calls Harriet</b><span>It translates the host event for the core and forwards the decision.</span></div>
+      <div><b>4 · The host applies it</b><span>Codex, OpenCode, or Pi applies the result under its protocol and permissions.</span></div>
+      <div><b>5 · Harriet records</b><span>Outcomes and open obligations can be written to the session ledger.</span></div>
+    </div>
+    <p class="small">A Codex hook runs as a separate child process. Harriet does not wrap the whole session: if an event or tool does not match a configured hook, that hook is not called.</p>
+  </section>
+
+  <section>
+    <h2>Why the repository can feel like two products</h2>
+    <p>There are two related but separate execution paths in the same Harriet package. They share deterministic design ideas, but installing a host hook does not start the goal-agent engine.</p>
+    <table>
+      <thead><tr><th>Path</th><th>Code</th><th>What it does</th><th>Used by your Codex hooks?</th></tr></thead>
+      <tbody>
+        <tr><td>Host policy adapter</td><td><code>src/core/</code>, <code>src/adapters/</code>, <code>src/cli/harriet.ts</code></td><td>Receives an existing agent’s prompt/tool/session events, evaluates rules, and returns a nudge, block, rewrite, or pass.</td><td><strong>Yes.</strong> <code>harriet on …</code> invokes this path.</td></tr>
+        <tr><td>Embedded goal engine</td><td><code>src/orchestrator.ts</code>, state, DSL, tools, recovery</td><td>A caller embeds Harriet as a library to run a bounded goal/tool loop with an LLM interface and registered tools.</td><td><strong>No.</strong> The Codex hooks do not invoke this loop.</td></tr>
+      </tbody>
+    </table>
+    <p>The flight tutorial demonstrates the embedded goal engine. You do not call that orchestrator when using Codex hooks. This is one repository with two modes of use, rather than one runtime pipeline.</p>
+  </section>
+
+  <section>
+    <h2>What your <code>hooks.json</code> does</h2>
+    <p>This file is the Codex-specific connection, not the definition of Harriet. It registers moments when Codex invokes the adapter. It does not contain the policy engine or the full rule definitions.</p>
+    <table>
+      <thead><tr><th>Configured event</th><th>What happens</th><th>Practical effect</th></tr></thead>
+      <tbody>
+        <tr><td>SessionStart</td><td><code>harriet on session_start</code> runs on startup, resume, clear, or compact.</td><td>The adapter asks the core for open session obligations and returns them to Codex as context.</td></tr>
+        <tr><td>UserPromptSubmit</td><td><code>harriet on prompt</code> evaluates the request and collected facts.</td><td>It can ask for clarification, add context, or create a documentation/verification obligation.</td></tr>
+        <tr><td>PreToolUse: Bash</td><td><code>harriet on pre_bash</code> receives a command before execution.</td><td>It can stop certain dangerous or repeatedly failing commands. Codex also applies its own permissions.</td></tr>
+        <tr><td>PreToolUse: Edit/Write</td><td><code>harriet on pre_edit</code> is registered for <code>apply_patch</code>, <code>Edit</code>, and <code>Write</code>.</td><td>This is the policy checkpoint for those editing tools.</td></tr>
+        <tr><td>PostToolUse: Bash/Edit/Write</td><td><code>harriet on post_bash</code> and <code>harriet on post_edit</code> record failures, edits, and recognized successful test runs.</td><td>They do not undo completed work; they provide facts for later checks.</td></tr>
+        <tr><td>Stop</td><td><code>harriet on stop</code> checks for open obligations or missing verification.</td><td>It can prevent Codex from ending the turn and ask it to finish the obligation or report test results.</td></tr>
+        <tr><td>PostCompact</td><td><code>harriet on post_compact</code> attempts to restore open context.</td><td>The current adapter returns an empty response for this event; restoration is also connected through SessionStart with source <code>compact</code>.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>The built-in rules active in this checkout</h2>
+    <p><strong>Verified before this change:</strong> <code>~/.harriet/rules.yaml</code> was absent, and there was no project policy in the checked monorepo or Harriet directory. The effective policy therefore consisted of the built-ins in <code>src/core/defaults.ts</code>. The local <code>harriet</code> command points to this checkout’s <code>harriet/dist/cli/harriet.js</code>; its package version is <code>0.1.0</code>. Use <code>harriet rules</code> to inspect the current effective sources and rules.</p>
+    <table>
+      <thead><tr><th>Rule</th><th>When it fires</th><th>What the agent receives</th></tr></thead>
+      <tbody>
+        <tr><td>Clarification</td><td>A very short, ambiguous request with a deictic reference such as “fix it”.</td><td>A nudge to ask one targeted question; it is not a Codex tool block.</td></tr>
+        <tr><td>HTML report</td><td>The request is classified as structured analysis.</td><td>A nudge to create an HTML report under <code>docs/</code>.</td></tr>
+        <tr><td>Spec and change log</td><td>A substantive change under <code>src/</code> leaves the relevant spec untouched.</td><td>A Stop veto asks for the relevant spec and <code>AGENTS.md</code> change log to be updated.</td></tr>
+        <tr><td>Tests for changes</td><td>A substantive source change has no matching test edit, or source edits happened since the last test.</td><td>A nudge to add/update a regression test and run tests before claiming completion.</td></tr>
+        <tr><td>Completion verification</td><td>The agent claims completion without a verification recorded in the session.</td><td>Harriet can hold the turn open and request tests and their results.</td></tr>
+        <tr><td>Repeated failure</td><td>The same Bash command fails three times.</td><td>The identical retry is denied; the agent must change approach or ask for help.</td></tr>
+        <tr><td>Destructive commands</td><td>Patterns such as <code>rm -rf</code> or <code>docker-compose down -v</code>.</td><td>Blocked before the command runs.</td></tr>
+        <tr><td>Secret reads through Bash</td><td>Patterns such as <code>cat ... .env</code>, <code>printenv</code>, or a trailing <code>env</code>.</td><td>Blocked as “secrets exposure”. This block was observed during the audit.</td></tr>
+        <tr><td>Destructive Git commands</td><td><code>git reset --hard</code>, <code>git clean -fd</code>, or <code>git checkout --</code>.</td><td>Blocked before execution.</td></tr>
+        <tr><td>Force push</td><td>Recognized <code>git push --force</code>, <code>--force-with-lease</code>, or <code>-f</code> forms.</td><td>Blocked before execution.</td></tr>
+        <tr><td>Dependency changes</td><td><code>npm install/add</code>, <code>pnpm</code>, or <code>yarn</code>.</td><td>Logged for review only; this rule does not block the command.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Customizing a rule: what is configurable?</h2>
+    <p><strong>Conditions and actions are declared in YAML; the vocabulary that evaluates them is implemented in code.</strong> You can combine supported facts, enable or disable existing rules, and choose an action Harriet already understands. YAML cannot introduce a new event, fact, or effect; that requires a core or adapter change and tests.</p>
+    <div class="columns">
+      <article>
+        <h3>Configurable without rebuilding</h3>
+        <ul>
+          <li><code>when</code>: conditions over supported facts, such as tool, argument regex, changed path, request type, failure count, or missing tests;</li>
+          <li><code>then.action</code>: an existing action such as <code>inject_nudge</code>, <code>gate_deny</code>, or <code>log_only</code>;</li>
+          <li><code>enabled: false</code>: removes a built-in rule from the effective policy using only its ID;</li>
+          <li>message, reason, budget, and a static rewrite argument/value where supported.</li>
+        </ul>
+      </article>
+      <article>
+        <h3>Defined in code</h3>
+        <ul>
+          <li>which host events are intercepted and which tools reach Harriet;</li>
+          <li>which facts the collector can compute and what those fact names mean;</li>
+          <li>the supported <code>when</code> fields, action types, conflict priority, and how each adapter applies a result.</li>
+        </ul>
+      </article>
+    </div>
+    <h3>Example: change dependency review from a log entry to a block</h3>
+    <p>This override changes the built-in <code>dependency-review</code> rule. It currently only records <code>npm/pnpm/yarn install</code>; this version blocks matching invocations and displays a reason.</p>
+    <pre><code># ~/.harriet/rules.yaml
+# extends: defaults
+- id: dependency-review
+  when: { tool: "Bash", arg_match: "(npm|pnpm|yarn)\\s+(install|add)" }
+  then: { action: gate_deny, reason: "Review the dependency change first" }</code></pre>
+    <p>This does not invent a trigger: it uses the existing <code>tool</code> and <code>arg_match</code> conditions. Only the effect changes from <code>log_only</code> to <code>gate_deny</code>.</p>
+    <h3>Where the file goes and how to keep defaults</h3>
+    <ol>
+      <li>Create <code>~/.harriet/rules.yaml</code> for global policy, and <code>.harriet.yaml</code> (preferred) or <code>rules.yaml</code> in a project for project-specific overrides. Project rules layer on top of the effective global policy in Codex, Pi, and OpenCode; integrations should provide the project <code>cwd</code> where necessary.</li>
+      <li>In the global file, put <code># extends: defaults</code> at the beginning to retain built-ins. Without the directive, a custom global file <strong>replaces the built-ins</strong>. Project rules overlay by ID.</li>
+      <li>Use a disabled-only override such as <code>- id: spec-sync</code> plus <code>enabled: false</code> to turn off an opinionated built-in while keeping the rest.</li>
+      <li>Run <code>harriet rules</code> to see loaded sources and active conditions/actions, <code>harriet lint</code> to validate the effective policy, and <code>harriet log</code> to inspect the latest non-pass ledger entries. Codex reloads policy on its next hook; restart OpenCode/Pi after changing their global policy.</li>
+      <li>To try a policy without enforcing its blocks, start the host with <code>HARRIET_MODE=observe</code> and inspect the ledger. The host’s own permissions remain active.</li>
+    </ol>
+    <h3>Recommended personal defaults</h3>
+    <p>In repositories other than Harriet, <code>spec-sync</code> may ask for a <code>docs/specs/</code> update that the project does not have, and <code>feature-report</code> may request an HTML report for every structured analysis. Keep those repository conventions out of the global policy while retaining the safety, loop-break, and verification defaults:</p>
+    <pre><code># ~/.harriet/rules.yaml
+# extends: defaults
+- id: spec-sync
+  enabled: false
+- id: feature-report
+  enabled: false</code></pre>
+    <p>To require spec synchronization only in Harriet, create <code>/Users/gianluca/Projects/github/gi4nks/harriet/rules.yaml</code>:</p>
+    <pre><code># extends: defaults
+- id: spec-sync
+  enabled: true
+  when: { touched: "src/**", substantive: true, spec_untouched: true }
+  then: { action: stop_veto, reason: "Update the relevant specification and the AGENTS.md change log, then stop." }</code></pre>
+    <p>Because a disabled global rule is removed from the effective policy, <code>enabled: true</code> must include the rule’s <code>when</code> and <code>then</code> definition. Project policy overlays global policy by ID; if both <code>.harriet.yaml</code> and <code>rules.yaml</code> exist, <code>.harriet.yaml</code> takes precedence. The retained built-ins include <code>deny-secrets</code> (blocks <code>rm -rf</code> and <code>docker-compose down -v</code>), <code>deny-env-read</code>/<code>deny-env-read-tool</code> (recognized environment and <code>.env</code> reads), <code>deny-force-push</code> (detected <code>git push --force</code>/<code>-f</code>), and <code>loop-break</code> (blocks after three identical Bash failures). <code>test-after-edits</code> and <code>completion-verification</code> also remain enabled. These rules only act at connected host events; Codex applies a stop-veto for completion verification, while Pi and OpenCode use host-specific nudges.</p>
+    <div class="callout warn">
+      <div class="label">Parser and engine limits</div>
+      <p>The YAML parser is intentionally small: it supports inline maps, strings, booleans, and numbers, not the entire YAML language. Conditions in one <code>when</code> map are ANDed; values separated by <code>|</code> are alternatives. Give blocking rules specific conditions. If a required fact is unknown, the rule does not fire (fail-open).</p>
+      <p>Conflicting actions do not all win: within a category, the engine selects the higher-priority action. Prompt actions and <code>log_only</code> can coexist. <code>stop_veto</code> also varies by host: it blocks turn completion in Codex, while OpenCode/Pi issue a nudge.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>So, what can you ask the agent to do?</h2>
+    <div class="columns">
+      <article>
+        <h3>Normal requests</h3>
+        <ul>
+          <li>explore a repository, explain code, and diagnose failures;</li>
+          <li>implement features and fixes, update docs and tests;</li>
+          <li>run commands and tests allowed by the host’s configuration;</li>
+          <li>prepare reports, reviews, and implementation plans.</li>
+        </ul>
+        <p class="small">A Harriet nudge adds guidance or an obligation; it does not automatically mean the request is prohibited.</p>
+      </article>
+      <article>
+        <h3>Requests that can be stopped</h3>
+        <ul>
+          <li>commands matching configured safety rules;</li>
+          <li>identical commands after repeated failures;</li>
+          <li>turn completion while a verification or documentation obligation remains.</li>
+        </ul>
+        <p class="small">Read the <code>[harness:…]</code> rule ID or the returned reason. Fix the cause or change approach; do not start by disabling the check.</p>
+      </article>
+    </div>
+    <div class="callout risk">
+      <div class="label">Important boundary</div>
+      <p><strong>Harriet is not a sandbox and does not own all agent permissions.</strong> The host keeps its own authorization and sandbox controls; Harriet adds policy only at connected checkpoints. This Codex configuration has no <code>Read</code> matcher, so the built-in <code>deny-env-read-tool</code> rule for the Read tool is not connected by these hooks. Shell-read protection depends on the Bash patterns. Do not assume every read or action is intercepted. The Pi/OpenCode adapters have their own tool-call checkpoints, but the contents of their currently installed host configurations were not verified in this audit.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>How to interpret a block</h2>
+    <ol>
+      <li><strong>Notice which phase stopped.</strong> Before a command/edit means <code>PreToolUse</code>; after the final response it may be the <code>Stop</code> event.</li>
+      <li><strong>Read the rule ID.</strong> For example <code>deny-env-read</code> (sensitive shell read), <code>loop-break</code> (repeated failure), or <code>completion-verification</code> (missing verification).</li>
+      <li><strong>Distinguish the effect.</strong> “Add a focused regression test” is a nudge; “Blocked by safety gate” is a deny; “Update the relevant specification…” is a veto on finishing while the obligation remains.</li>
+      <li><strong>Make a targeted correction.</strong> Use a non-destructive command, perform the requested verification, or provide the missing context. Host permissions and confirmations continue to apply.</li>
+    </ol>
+    <div class="callout ok">
+      <div class="label">Observed example</div>
+      <p>A command attempting to read <code>HARRIET_MODE</code> with <code>printenv</code> was denied with “Blocked by safety gate (secrets exposure)”. Harriet intercepted it before execution. The command also concatenated other file reads, so the whole invocation was stopped; I separated those reads and continued without querying the environment.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Verified facts and remaining unknowns</h2>
+    <ul>
+      <li><strong>Verified:</strong> Harriet entries in the Codex hook configuration, built-in rules in this checkout, no custom rules file in the checked home/workspace/repository roots, the resolved local <code>harriet</code> executable, and the observed <code>printenv</code> denial.</li>
+      <li><strong>Not verified:</strong> whether the Codex process that launches hooks inherits <code>HARRIET_MODE=observe</code>. The JSON config does not set this variable; the observed denial shows that this gate was enforcing for the attempted command in this session.</li>
+      <li><strong>May vary by project or host:</strong> Harriet can load different rules depending on the working directory; available adapters and host permissions also vary. The policy core remains separated from host protocols.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Useful commands, when needed</h2>
+    <p>During normal use, you do not need to launch Harriet manually; the host calls its adapter. To check which executable is on PATH and whether the rules are valid:</p>
+    <ul>
+      <li><code>command -v harriet</code> — shows the executable resolved through PATH;</li>
+      <li><code>harriet lint</code> — checks the syntax of the normally loaded policy;</li>
+      <li><code>HARRIET_MODE=observe codex</code> — starts Codex in observe-only mode to evaluate candidate actions without enforcing Harriet’s decisions. Codex permissions remain active.</li>
+    </ul>
+    <p class="small">Set observe mode in the host process environment; do not add it blindly to <code>hooks.json</code>. When a rule causes friction, identify that rule first and test a narrow override or observe-only run.</p>
+  </section>
+
+  <footer>Sources: Harriet entries in <code>~/.codex/hooks.json</code>; <code>harriet/src/core/defaults.ts</code>; <code>harriet/src/cli/harriet.ts</code>; <code>harriet/src/adapters/codex.ts</code>; <code>harriet/src/adapters/opencode.ts</code>; <code>harriet/src/adapters/pi.ts</code>; <code>harriet/docs/harriet-manual.md</code>. Documentation only; no policy, permissions, or configuration were changed.</footer>
+</main>
+</body>
+</html>

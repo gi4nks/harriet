@@ -61,6 +61,7 @@ export interface RuleThen {
 
 export interface Rule {
   id: string;
+  enabled?: boolean;
   when: RuleWhen;
   then: RuleThen;
 }
@@ -195,6 +196,11 @@ export function parseRules(source: string): { rules: Rule[]; errors: string[] } 
     const then = current.then;
     if (!id) {
       errors.push(`rule without an id`);
+    } else if (current.enabled !== undefined && typeof current.enabled !== "boolean") {
+      errors.push(`rule ${id}: enabled must be a boolean`);
+    } else if (current.enabled === false && !when && !then) {
+      // A disabled-only entry is a valid override that removes a built-in rule.
+      rules.push({ id, enabled: false, when: {}, then: { action: "log_only" } });
     } else if (!when) {
       errors.push(`rule ${id}: missing \`when\``);
     } else if (!then) {
@@ -230,7 +236,9 @@ export function parseRules(source: string): { rules: Rule[]; errors: string[] } 
       continue;
     }
 
-    if (key === "when" || key === "then") {
+    if (key === "enabled") {
+      current.enabled = coerce(rest) as boolean;
+    } else if (key === "when" || key === "then") {
       const flow = parseFlow(rest);
       if (flow.error) {
         errors.push(`rule ${current.id ?? "?"} \`${key}\`: ${flow.error}`);
@@ -392,13 +400,13 @@ export function emittedFromHistory(history: TurnFacts["sessionHistory"]): Set<st
 }
 
 export function evaluate(band: Band, facts: TurnFacts, rules: Rule[] = [], opts: PolicyEvaluateOptions = {}): Action[] {
-  const promptRules = rules.filter((r) => !isToolOnly(r.when));
+  const promptRules = rules.filter((r) => r.enabled !== false && !isToolOnly(r.when));
   const matched = promptRules.filter((r) => matchWhen(r.when, band, facts));
   return rulesToActions(selectByCategory(matched), opts);
 }
 
 export function evaluateTool(tf: ToolFacts, rules: Rule[] = [], opts: PolicyEvaluateOptions = {}): Action[] {
-  const toolRules = rules.filter((r) => isToolOnly(r.when));
+  const toolRules = rules.filter((r) => r.enabled !== false && isToolOnly(r.when));
   const matched = toolRules.filter((r) => matchToolWhen(r.when, tf));
   const selected = selectByCategory(matched).filter(
     (r) => !(r.then.action === "gate_deny" && tf.permission_mode === "bypassPermissions")
