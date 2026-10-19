@@ -14,7 +14,7 @@ export interface OmlxOptions {
 
 /**
  * Zero-dependency oMLX adapter (OpenAI-compatible /chat/completions).
- * Default endpoint: the self-hosted oMLX server on localhost (:8010/v1).
+ * Default endpoint: a local OpenAI-compatible oMLX server (:11434/v1).
  * Uses native `fetch` (Node 18+) — no runtime dependencies.
  */
 export function createOmlxLlm(opts: OmlxOptions): LlmInterface {

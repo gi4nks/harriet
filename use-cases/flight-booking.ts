@@ -1,12 +1,12 @@
 /**
  * use-case: flight-booking
  *
- * Demo di un agente LLM per prenotare voli, orchestrato da harness.
- * L’agente riceve un input utente (destinazione + data), propone il goal,
- * chiama search_flights e book_flight in sequenza, con validazione,
- * retry deterministico e recovery.
+ * Demo of an LLM agent for booking flights, orchestrated by the harness.
+ * The agent receives user input (destination + date), proposes a goal,
+ * calls search_flights and book_flight in sequence, with validation,
+ * deterministic retries, and recovery.
  *
- * Esegui: npx tsx use-cases/flight-booking.ts
+ * Run: npx tsx use-cases/flight-booking.ts
  */
 
 import {
@@ -47,7 +47,7 @@ const searchFlightsMeta: ToolMetadata = {
 };
 
 async function searchFlightsExecutor(args: Record<string, unknown>) {
-  // simula disponibilità via argomenti – fallisce su partenza "ERR"
+  // Simulate availability from the arguments — fail when the origin is "ERR".
   if (args.from === "ERR") throw new Error("gateway timeout");
   return { flights: [{ number: "AZ123", airline: "ITA", price: 210 }] };
 }
@@ -77,7 +77,7 @@ async function bookFlightExecutor(args: Record<string, unknown>) {
   return { pnr: `PNR-${String(args.flight).slice(0, 6)}` };
 }
 
-// ── LLM simulator: un copione passo-passo (non reale) ────────────
+// ── scripted LLM simulator (not a real model) ─────────────────────
 function createLlm(script: LlmProposal[]): LlmInterface {
   const copy = [...script];
   return {
@@ -89,7 +89,7 @@ function createLlm(script: LlmProposal[]): LlmInterface {
   };
 }
 
-// ── helper per stampare il risultato ──────────────────────────────
+// ── output helper ──────────────────────────────────────────────────
 function printOutcome(label: string, out: RunOutcome) {
   console.log(`\n--- ${label} ---`);
   console.log(`  status: ${out.status}`);
@@ -110,7 +110,7 @@ function printOutcome(label: string, out: RunOutcome) {
 }
 
 async function main() {
-  // ── Scenario 1: prenotazione felice (goal_spec + 2 tool) ──────
+  // ── Scenario 1: successful booking (goal_spec + 2 tools) ────────
   {
     const llm = createLlm([
       {
@@ -141,10 +141,10 @@ async function main() {
     });
 
     const out = await o.runTurn({ destination: "JFK", date: "2026-08-20" });
-    printOutcome("Scenario 1: prenotazione felice", out);
+    printOutcome("Scenario 1: successful booking", out);
   }
 
-  // ── Scenario 2: argomenti errati → REPAIR → corretto ───────────
+  // ── Scenario 2: invalid arguments → REPAIR → corrected ─────────
   {
     const llm = createLlm([
       {
@@ -155,7 +155,7 @@ async function main() {
           ],
         },
       },
-      { type: "tool_call", tool: "search_flights", args: { from: "FCO", to: "JFK", date: 123 } }, // date non-string
+      { type: "tool_call", tool: "search_flights", args: { from: "FCO", to: "JFK", date: 123 } }, // date is not a string
       { type: "tool_call", tool: "search_flights", args: { from: "FCO", to: "JFK", date: "2026-08-20" } },
     ]);
 
@@ -168,12 +168,12 @@ async function main() {
     });
 
     const out = await o.runTurn({ destination: "JFK" });
-    printOutcome("Scenario 2: args invalidi → REPAIR → successo", out);
+    printOutcome("Scenario 2: invalid args → REPAIR → success", out);
   }
 
   // ── Scenario 3: tool transient → retry → ok ────────────────────
   {
-    // prima chiamata usa "ERR" per triggerare il throw, poi l'LLM riprova
+    // The first call uses "ERR" to trigger the exception; the LLM then retries.
     const llm = createLlm([
       {
         type: "goal_spec",
@@ -196,10 +196,10 @@ async function main() {
     });
 
     const out = await o.runTurn({ destination: "JFK" });
-    printOutcome("Scenario 3: error transiente → retry determin. → ok", out);
+    printOutcome("Scenario 3: transient error → deterministic retry → success", out);
   }
 
-  // ── Scenario 4: tool sconosciuto ripetuto → LOOP → ESCALATE ────
+  // ── Scenario 4: repeated unknown tool → LOOP → ESCALATE ────────
   {
     const unknownCall = () => ({ type: "tool_call" as const, tool: "unknown_tool", args: {} });
 
@@ -224,7 +224,7 @@ async function main() {
     });
 
     const out = await o.runTurn({ destination: "JFK" });
-    printOutcome("Scenario 4: tool sconosciuto ×4 → LOOP → ESCALATE", out);
+    printOutcome("Scenario 4: unknown tool ×4 → LOOP → ESCALATE", out);
   }
 }
 

@@ -1,11 +1,11 @@
 /**
  * use-case: linkedin-job-scraper
  *
- * Agente LLM per cercare lavoro su LinkedIn, estrarre dettagli annunci
- * e calcolare match con un profilo CV. Orchestrato da harness con 3 tool,
- * validazione input/output, retry deterministico e recovery.
+ * LLM agent for searching jobs on LinkedIn, retrieving listing details,
+ * and scoring their match against a CV profile. Orchestrated by the harness
+ * with 3 tools, input/output validation, deterministic retries, and recovery.
  *
- * Esegui: npx tsx use-cases/linkedin-job-scraper.ts
+ * Run: npx tsx use-cases/linkedin-job-scraper.ts
  */
 
 import {
@@ -18,7 +18,7 @@ import {
   RunOutcome,
 } from "../src/index.js";
 
-// ── profilo CV di esempio ─────────────────────────────────────────
+// ── sample CV profile ─────────────────────────────────────────────
 const MY_PROFILE = {
   skills: ["TypeScript", "Node.js", "React", "Next.js", "Prisma", "Docker"],
   title: "Senior Full-Stack Developer",
@@ -27,7 +27,7 @@ const MY_PROFILE = {
   minSalary: 60000,
 };
 
-// ── annunci LinkedIn simulati ─────────────────────────────────────
+// ── simulated LinkedIn listings ───────────────────────────────────
 const LINKEDIN_JOBS = [
   {
     id: "li-j1",
@@ -315,7 +315,7 @@ async function linkedinScoreExecutor(args: Record<string, unknown>) {
   };
 }
 
-// ── LLM scriptato ─────────────────────────────────────────────────
+// ── scripted LLM ──────────────────────────────────────────────────
 function createLlm(script: LlmProposal[]): LlmInterface {
   const copy = [...script];
   return {
@@ -335,10 +335,10 @@ function printOutcome(label: string, out: RunOutcome) {
     const results = out.state.facts["linkedin_search_jobs.results"]?.value as unknown[];
     const detail = out.state.facts["linkedin_fetch_job.detail"]?.value as Record<string, unknown> | undefined;
     const score = out.state.facts["linkedin_score_match.score"]?.value as Record<string, any> | undefined;
-    console.log(`  annunci trovati:  ${results?.length ?? 0}`);
-    console.log(`  dettaglio:        ${(detail?.description as string)?.slice(0, 60) ?? "—"}...`);
+    console.log(`  jobs found:       ${results?.length ?? 0}`);
+    console.log(`  detail:           ${(detail?.description as string)?.slice(0, 60) ?? "—"}...`);
     console.log(`  match score:      ${score?.overall ?? "—"}`);
-    console.log(`  raccomandazione:  ${score?.recommendation ?? "—"}`);
+    console.log(`  recommendation:   ${score?.recommendation ?? "—"}`);
     console.log(`  satisfiedGoals:   ${out.state.satisfiedGoals.join(", ")}`);
   } else if (out.status === "ESCALATED") {
     console.log(`  intent:           ${JSON.stringify(out.intent)}`);
@@ -374,7 +374,7 @@ async function main() {
     },
   };
 
-  // ── Scenario 1: search → fetch → score → DONE con raccomandazione
+  // ── Scenario 1: search → fetch → score → DONE with recommendation
   {
     const llm = createLlm([
       goalSpec,
@@ -387,7 +387,7 @@ async function main() {
     printOutcome("Scenario 1: search → fetch → score (DONE)", await o.runTurn({ keywords: "TypeScript" }));
   }
 
-  // ── Scenario 2: loop stesso tool → STAGNATION → RECOVER → ESCALATE
+  // ── Scenario 2: same-tool loop → STAGNATION → RECOVER → ESCALATE
   {
     const searchCall = { type: "tool_call" as const, tool: "linkedin_search_jobs", args: { keywords: "TypeScript" } };
     const llm = createLlm([goalSpec, searchCall, searchCall, searchCall, searchCall, searchCall, searchCall]);
@@ -396,10 +396,10 @@ async function main() {
       llm, log: new EventLog(), tools: allTools, toolMetadata: allMetadata,
       budgets: { ...EMPTY_BUDGET, modelTurnsRemaining: 8, recoveryAttemptsRemaining: 2 },
     });
-    printOutcome("Scenario 2: stesso tool ×5 → STAGNATION → ESCALATE", await o.runTurn({ keywords: "dev" }));
+    printOutcome("Scenario 2: same tool ×5 → STAGNATION → ESCALATE", await o.runTurn({ keywords: "dev" }));
   }
 
-  // ── Scenario 3: args invalidi → REPAIR → successo
+  // ── Scenario 3: invalid args → REPAIR → success
   {
     const llm = createLlm([
       goalSpec,
@@ -410,10 +410,10 @@ async function main() {
     ]);
 
     const o = new Orchestrator({ llm, log: new EventLog(), tools: allTools, toolMetadata: allMetadata, budgets: { ...EMPTY_BUDGET } });
-    printOutcome("Scenario 3: args invalidi → REPAIR → successo (DONE)", await o.runTurn({ keywords: "dev" }));
+    printOutcome("Scenario 3: invalid args → REPAIR → success (DONE)", await o.runTurn({ keywords: "dev" }));
   }
 
-  // ── Scenario 4: jobId inesistente → retry → RECOVER → ESCALATE
+  // ── Scenario 4: unknown jobId → retry → RECOVER → ESCALATE
   {
     const badCall = { type: "tool_call" as const, tool: "linkedin_fetch_job", args: { jobId: "li-gone" } };
     const llm = createLlm([goalSpec, badCall, badCall, badCall, badCall, badCall]);
@@ -422,7 +422,7 @@ async function main() {
       llm, log: new EventLog(), tools: allTools, toolMetadata: allMetadata,
       budgets: { ...EMPTY_BUDGET, modelTurnsRemaining: 6, recoveryAttemptsRemaining: 2 },
     });
-    printOutcome("Scenario 4: jobId inesistente → retry → RECOVER → ESCALATE", await o.runTurn({ keywords: "dev" }));
+    printOutcome("Scenario 4: unknown jobId → retry → RECOVER → ESCALATE", await o.runTurn({ keywords: "dev" }));
   }
 }
 

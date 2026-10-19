@@ -1,15 +1,15 @@
 /**
- * use-case: greenhouse-job-scraper (REALE)
+ * use-case: greenhouse-job-scraper (LIVE API)
  *
- * Agente LLM che cerca lavoro tramite l'API pubblica di Greenhouse
- * (zero auth, zero deps – solo `fetch` nativo di Node 18+).
- * Cerca annunci su una board aziendale, estrae dettagli e calcola
- * match con un profilo CV. Orchestrato da harness.
+ * LLM agent that searches for jobs through Greenhouse's public API
+ * (no auth, no dependencies — only native `fetch` in Node 18+).
+ * Searches a company job board, retrieves listing details, and scores
+ * their match against a CV profile. Orchestrated by the harness.
  *
- * Esegui: npx tsx use-cases/greenhouse-job-scraper.ts
+ * Run: npx tsx use-cases/greenhouse-job-scraper.ts
  *
- * Board preconfigurate: gitlab, airtable, stripe, cloudflare, github...
- * Personalizza la variabile COMPANY_BOARD sotto.
+ * Preconfigured boards: GitLab, Airtable, Stripe, Cloudflare, GitHub...
+ * Set the COMPANY_BOARD variable below to customize it.
  */
 
 import {
@@ -22,7 +22,7 @@ import {
   RunOutcome,
 } from "../src/index.js";
 
-// ── configurazione ────────────────────────────────────────────────
+// ── configuration ────────────────────────────────────────────────
 const COMPANY_BOARD = "gitlab";
 const API_BASE = `https://boards-api.greenhouse.io/v1/boards/${COMPANY_BOARD}`;
 
@@ -34,7 +34,7 @@ const MY_PROFILE: Record<string, unknown> = {
   minSalary: 60000,
 };
 
-// ── cache in-memory (evita chiamate duplicate) ────────────────────
+// ── in-memory cache (avoids duplicate calls) ──────────────────────
 const cache = new Map<string, unknown>();
 
 async function cachedFetch(url: string) {
@@ -251,7 +251,7 @@ async function scoreExecutor(args: Record<string, unknown>) {
   };
 }
 
-// ── LLM scriptato (con risoluzione dinamica jobId) ────────────────
+// ── scripted LLM (with dynamic jobId resolution) ──────────────────
 function createLlm(script: LlmProposal[]): LlmInterface {
   const copy = [...script];
   let jobId: number | null = null;
@@ -279,13 +279,13 @@ function printOutcome(label: string, out: RunOutcome) {
     const results = out.state.facts["greenhouse_search_jobs.results"]?.value as unknown[];
     const detail = out.state.facts["greenhouse_fetch_job.detail"]?.value as Record<string, unknown> | undefined;
     const score = out.state.facts["greenhouse_score_match.score"]?.value as Record<string, any> | undefined;
-    console.log(`  annunci trovati:  ${results?.length ?? 0}`);
-    console.log(`  posizione:        ${detail?.title ?? "—"}`);
+    console.log(`  jobs found:       ${results?.length ?? 0}`);
+    console.log(`  position:         ${detail?.title ?? "—"}`);
     console.log(`  location:         ${detail?.location ?? "—"}`);
-    console.log(`  skill richieste:  ${(detail?.requirements as string[])?.join(", ") ?? "—"}`);
+    console.log(`  required skills:  ${(detail?.requirements as string[])?.join(", ") ?? "—"}`);
     console.log(`  match score:      ${score?.overall ?? "—"}`);
     console.log(`  skill match:      ${(score?.matchedSkills as string[])?.join(", ") ?? "—"}`);
-    console.log(`  raccomandazione:  ${score?.recommendation ?? "—"}`);
+    console.log(`  recommendation:   ${score?.recommendation ?? "—"}`);
     console.log(`  satisfiedGoals:   ${out.state.satisfiedGoals.join(", ")}`);
   } else if (out.status === "ESCALATED") {
     console.log(`  intent:           ${JSON.stringify(out.intent)}`);
@@ -335,7 +335,7 @@ async function main() {
     printOutcome("Scenario 1: search → fetch → score (DONE)", await o.runTurn({ keywords: "Engineer" }));
   }
 
-  // ── Scenario 2: args invalidi → REPAIR → successo
+  // ── Scenario 2: invalid args → REPAIR → success
   {
     const llm = createLlm([
       goalSpec,
@@ -346,10 +346,10 @@ async function main() {
     ]);
 
     const o = new Orchestrator({ llm, log: new EventLog(), tools: allTools, toolMetadata: allMetadata, budgets: { ...EMPTY_BUDGET } });
-    printOutcome("Scenario 2: args invalidi → REPAIR → successo (DONE)", await o.runTurn({ keywords: "dev" }));
+    printOutcome("Scenario 2: invalid args → REPAIR → success (DONE)", await o.runTurn({ keywords: "dev" }));
   }
 
-  // ── Scenario 3: loop stesso tool → STAGNATION → RECOVER → ESCALATE
+  // ── Scenario 3: same-tool loop → STAGNATION → RECOVER → ESCALATE
   {
     const searchCall = { type: "tool_call" as const, tool: "greenhouse_search_jobs", args: { keywords: "Engineer" } };
     const llm = createLlm([goalSpec, searchCall, searchCall, searchCall, searchCall, searchCall]);
@@ -358,7 +358,7 @@ async function main() {
       llm, log: new EventLog(), tools: allTools, toolMetadata: allMetadata,
       budgets: { ...EMPTY_BUDGET, modelTurnsRemaining: 8, recoveryAttemptsRemaining: 2 },
     });
-    printOutcome("Scenario 3: stesso tool ×5 → STAGNATION → ESCALATE", await o.runTurn({ keywords: "Engineer" }));
+    printOutcome("Scenario 3: same tool ×5 → STAGNATION → ESCALATE", await o.runTurn({ keywords: "Engineer" }));
   }
 }
 

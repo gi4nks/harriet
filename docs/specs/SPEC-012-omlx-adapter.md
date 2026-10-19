@@ -8,7 +8,7 @@
 
 ## 1. Purpose
 Zero-dependency bridge from harness to the self-hosted oMLX server
-(localhost:8010/v1, OpenAI-compatible `/chat/completions`). Uses native `fetch`
+(localhost:11434/v1, OpenAI-compatible `/chat/completions`). Uses native `fetch`
 (Node 18+) — no runtime dependencies — and enforces the proposal JSON contract
 both client-side (`response_format: json_object`) and server-side prompt.
 
@@ -25,7 +25,7 @@ both client-side (`response_format: json_object`) and server-side prompt.
 ## 4. Flows
 
 ### 4.1 Request (src/llm/omlx.ts:18-39)
-1. Normalize `baseUrl` (default `http://localhost:8010/v1`, trailing slashes
+1. Normalize `baseUrl` (default `http://localhost:11434/v1`, trailing slashes
    stripped — omlx.ts:19).
 2. `temperature` default 0 (deterministic, omlx.ts:20).
 3. `Authorization: Bearer <apiKey>` header when a key is set (omlx.ts:21-22).
@@ -50,7 +50,7 @@ the lens provider layer (which wraps `@gi4nks/wise` for the TUI/daemon).
 
 ## 7. Acceptance criteria (Given/When/Then)
 - **G1**: Given `createOmlxLlm({ model: "m" })` without baseUrl, When a plan is
-  requested, Then the request goes to `http://localhost:8010/v1/chat/completions`
+  requested, Then the request goes to `http://localhost:11434/v1/chat/completions`
   (omlx.ts:19, 26).
 - **G2**: Given `apiKey` set, When a plan is requested, Then the request carries
   `Authorization: Bearer <apiKey>` (omlx.ts:21-22).

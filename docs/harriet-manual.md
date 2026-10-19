@@ -1,45 +1,44 @@
-# Harriet — Manuale operativo
+# Harriet — Operator Manual
 
 > **The model may propose. The harness decides.**
 >
-> `harriet` è un control plane deterministico che osserva e governa le
-> richieste degli agenti LLM: classifica il turno, applica regole, protegge i
-> tool, conserva gli obblighi aperti e registra tutto in un ledger append-only.
+> `harriet` is a deterministic control plane that observes and governs LLM
+> agent requests: it classifies turns, applies rules, protects tools, preserves
+> open obligations, and records everything in an append-only ledger.
 
-Questo manuale descrive il funzionamento reale del repository e l'installazione
-locale corrente.
+This manual describes the repository's actual behavior and the current local
+installation.
 
 ---
 
-## 1. A cosa serve
+## 1. Purpose
 
-Un agente LLM è bravo a proporre il prossimo passo, ma non dovrebbe essere
-l'autorità su:
+An LLM agent can propose the next step, but it should not be the authority on:
 
-- sicurezza dei comandi;
-- validità degli argomenti dei tool;
-- budget e numero di retry;
-- verifica del completamento;
-- obblighi documentali;
-- rilevamento dei loop;
-- memoria degli obblighi dopo una compaction.
+- command safety;
+- tool argument validity;
+- budgets and retry counts;
+- completion verification;
+- documentation obligations;
+- loop detection;
+- preserving obligations across compaction.
 
-Harriet mette queste decisioni fuori dal modello.
+Harriet keeps these decisions outside the model.
 
 ```text
 prompt/tool event
       │
       ▼
 ┌───────────────┐
-│ facts collector│  git, ledger, sessione, artefatti
+│ facts collector│  Git, ledger, session, artifacts
 └──────┬────────┘
        ▼
 ┌───────────────┐
-│ triage engine  │  intent, rischio, band, confidence
+│ triage engine  │  intent, risk, band, confidence
 └──────┬────────┘
        ▼
 ┌───────────────┐
-│ policy engine  │  regole dichiarative + conflitti + dedupe
+│ policy engine  │  declarative rules + conflicts + deduplication
 └──────┬────────┘
        ▼
 ┌───────────────┐
@@ -51,148 +50,147 @@ prompt/tool event
 └───────────────┘
 ```
 
-Il modello può proporre. Non può:
+The model may propose. It cannot:
 
-- sbloccare un comando negato;
-- dichiarare soddisfatto un goal;
-- modificare budget o policy;
-- trasformare un fact non verificato in un fact attendibile;
-- cancellare lo storico del ledger.
+- unblock a denied command;
+- declare a goal satisfied;
+- change budgets or policy;
+- turn an unverified fact into a trusted one;
+- delete ledger history.
 
 ---
 
-## 2. Come viene invocato davvero
+## 2. How Harriet Is Actually Invoked
 
-Harriet **non è un wrapper che avvia Codex, OpenCode o Pi** e non è un
-reverse proxy davanti all'intera CLI. È un control plane agganciato ai punti di
-estensione nativi dell'host.
+Harriet **is not a wrapper that launches Codex, OpenCode, or Pi**, nor is it a
+reverse proxy in front of the entire CLI. It is a control plane connected to
+the host's native extension points.
 
-### Codex: processo hook separato
+### Codex: Separate Hook Process
 
-Codex legge `~/.codex/hooks.json` e, quando accade un evento, esegue il comando
-configurato. Per esempio:
+Codex reads `~/.codex/hooks.json` and runs the configured command when an event
+occurs. For example:
 
 ```text
 Codex → spawn `harriet on pre_bash`
-     → JSON dell'evento su stdin
-     → JSON della decisione su stdout
-     → Codex continua, blocca o applica il rewrite
+     → event JSON on stdin
+     → decision JSON on stdout
+     → Codex continues, blocks, or applies the rewrite
 ```
 
-Quindi `harriet` è un processo figlio invocato da Codex **solo per gli
-hook configurati**. Non avvia Codex e non gestisce il resto della sessione.
+Thus, `harriet` is a child process invoked by Codex **only for configured
+hooks**. It does not launch Codex or manage the rest of the session.
 
-### OpenCode e Pi: plugin/extension in-process
+### OpenCode and Pi: In-Process Plugins/Extensions
 
-OpenCode carica il plugin globale all'avvio e chiama i suoi handler
-`chat.message`, `tool.execute.before`, `tool.execute.after` e compaction.
-Pi carica l'extension e chiama gli handler `input`, `tool_call`,
-`agent_settled` e così via.
+OpenCode loads the global plugin at startup and calls its `chat.message`,
+`tool.execute.before`, `tool.execute.after`, and compaction handlers. Pi loads
+the extension and calls handlers such as `input`, `tool_call`, and
+`agent_settled`.
 
-In questi due casi non viene lanciato `harriet` come subprocess a ogni
-turno: l'host carica il codice adapter, che invoca direttamente il core.
+In these two cases, `harriet` is not launched as a subprocess for every turn:
+the host loads the adapter code, which calls the core directly.
 
 ```text
-OpenCode/Pi → caricano adapter → evento → core policy → modifica/return/block
+OpenCode/Pi → load adapter → event → policy core → modify/return/block
 ```
 
-### Separazione dei livelli
+### Separation of Layers
 
-| Livello | Responsabilità |
+| Layer | Responsibility |
 |---|---|
-| Core (`src/core/`) | facts, triage, policy, ledger e decisione deterministica |
-| Adapter (`src/adapters/`) | traduzione del protocollo dell'host |
-| Host | invocazione dell'adapter e applicazione del risultato |
+| Core (`src/core/`) | Facts, triage, policy, ledger, and deterministic decision |
+| Adapter (`src/adapters/`) | Host protocol translation |
+| Host | Adapter invocation and application of its result |
 
-Il core non lancia altri agenti, non chiama un LLM e non conosce i dettagli del
-protocollo host. Per questo Codex può interpretare `decision: block`, OpenCode
-può fare `throw`, e Pi può restituire `{ block: true }`, pur usando la stessa
-policy.
+The core does not launch other agents, call an LLM, or know host protocol
+details. Codex can therefore interpret `decision: block`, OpenCode can `throw`,
+and Pi can return `{ block: true }` while using the same policy.
 
-Per l'evento Codex `Stop`, il contesto di follow-up viene restituito come
-continuazione (`decision: "block"` + `reason`): questo evento non accetta la
-forma `hookSpecificOutput.additionalContext` usata dagli altri hook.
+For the Codex `Stop` event, follow-up context is returned as a continuation
+(`decision: "block"` + `reason`): this event does not accept the
+`hookSpecificOutput.additionalContext` form used by other hooks.
 
-### Cosa non succede
+### What Does Not Happen
 
-- il harness non lancia Codex, OpenCode o Pi;
-- non intercetta tutto il traffico del modello come reverse proxy;
-- non sostituisce il permission system dell'host;
-- non usa un secondo LLM per decidere la policy.
+- the harness does not launch Codex, OpenCode, or Pi;
+- it does not intercept all model traffic as a reverse proxy;
+- it does not replace the host's permission system;
+- it does not use a second LLM to decide policy.
 
-## 3. Stato dell'integrazione host
+## 3. Host Integration Status
 
-### Codex — supportato e installato
+### Codex — Supported and Installed
 
-Il comando globale `harriet` è registrato negli hook Codex:
+The global `harriet` command is registered in the Codex hooks:
 
 ```text
 ~/.codex/hooks.json
 ```
 
-È stato eseguito un merge conservativo con backup. Il file precedente è stato
-preservato come `~/.codex/hooks.json.bak.*`.
+A conservative merge was performed with a backup. The previous file was
+preserved as `~/.codex/hooks.json.bak.*`.
 
-Eventi collegati:
+Connected events:
 
-| Evento Codex | Funzione |
+| Codex event | Function |
 |---|---|
-| `SessionStart` | reiniezione degli obblighi aperti |
-| `UserPromptSubmit` | triage del prompt e nudge/clarification |
-| `PreToolUse:Bash` | safety gate e loop breaker |
-| `PreToolUse:Edit/Write` | gate sui tool di modifica |
-| `PostToolUse` | registrazione di edit e failure Bash |
-| `Stop` | stop veto per obblighi non risolti |
-| `SessionStart` con `source=compact` | ripristino dell'open state dopo la compaction |
+| `SessionStart` | Reinject open obligations |
+| `UserPromptSubmit` | Prompt triage and nudge/clarification |
+| `PreToolUse:Bash` | Safety gate and loop breaker |
+| `PreToolUse:Edit/Write` | Gate for editing tools |
+| `PostToolUse` | Record edits and Bash failures |
+| `Stop` | Stop veto for unresolved obligations |
+| `SessionStart` with `source=compact` | Restore open state after compaction |
 
-### OpenCode — adapter installato
+### OpenCode — Adapter Installed
 
-Plugin globale:
+Global plugin:
 
 ```text
 ~/.config/opencode/plugins/harriet.js
 ```
 
-Gestisce `chat.message`, `tool.execute.before`, `tool.execute.after`,
-`experimental.session.compacting` e gli eventi di idle.
+Handles `chat.message`, `tool.execute.before`, `tool.execute.after`,
+`experimental.session.compacting`, and idle events.
 
-### Pi — adapter installato
+### Pi — Adapter Installed
 
-Extension globale:
+Global extension:
 
 ```text
 ~/.pi/agent/extensions/harriet.ts
 ```
 
-Gestisce input, `before_agent_start`, tool call/result, settled e compaction.
+Handles input, `before_agent_start`, tool calls/results, settled, and compaction.
 
-### agy / Antigravity CLI — non ancora integrato
+### agy / Antigravity CLI — Not Yet Integrated
 
-`agy` non usa il protocollo Codex. Ha un formato hook distinto in:
+`agy` does not use the Codex protocol. It has a separate hook format in:
 
 ```text
 ~/.gemini/config/hooks.json
 ```
 
-Il supporto automatico per agy non è ancora installato. Il core è comunque
-riutilizzabile, ma serve un adapter dedicato che traduca il suo evento
-`PreInvocation` e il relativo formato di risposta.
+Automatic support for agy is not installed yet. The core can still be reused,
+but a dedicated adapter is needed to translate its `PreInvocation` event and
+response format.
 
 ---
 
-## 4. Modalità operative
+## 4. Operating Modes
 
-### Enforcement normale
+### Normal Enforcement
 
-È la modalità predefinita. Le policy possono:
+This is the default mode. Policies can:
 
-- aggiungere contesto;
-- chiedere chiarimenti;
-- bloccare tool call;
-- riscrivere argomenti statici;
-- impedire lo stop finché un obbligo non è risolto.
+- add context;
+- request clarification;
+- block tool calls;
+- rewrite static arguments;
+- prevent stopping until an obligation is resolved.
 
-Non impostare variabili speciali:
+Do not set any special environment variables:
 
 ```bash
 codex
@@ -200,32 +198,31 @@ opencode
 pi
 ```
 
-### Observe-only
+### Observe-Only
 
-Serve per misurare le policy senza modificare il comportamento dell'agente.
-Le candidate action vengono calcolate e scritte nel ledger, ma non vengono
-applicate.
+Use this mode to measure policies without changing agent behavior. Candidate
+actions are computed and written to the ledger, but are not applied.
 
 ```bash
 HARRIET_MODE=observe codex
 ```
 
-La stessa variabile viene letta dai wrapper OpenCode e Pi. In questa modalità
-non vengono eseguiti injection, block, rewrite, continuation o kickback.
+The OpenCode and Pi wrappers read the same variable. In this mode, injections,
+blocks, rewrites, continuations, and kickbacks are not applied.
 
-È consigliabile usare observe-only prima di modificare regole personalizzate.
+Use observe-only before changing custom rules.
 
 ---
 
-## 5. Installazione del harness e verifica
+## 5. Install and Verify the Harness
 
-> **Importante:** questa sezione descrive il setup una tantum e la verifica del
-> sistema. Nel tuo ambiente Codex, OpenCode e Pi sono già collegati. Durante
-> l'uso normale non devi lanciare manualmente `harriet on ...`: è l'host a
-> invocarlo quando scatta l'evento.
+> **Important:** this section describes one-time setup and system verification.
+> Codex, OpenCode, and Pi are already connected in your environment. During
+> normal use, do not run `harriet on ...` manually: the host invokes it when an
+> event occurs.
 
-Il progetto è un package TypeScript ESM con CLI. Eseguire questi comandi al
-primo setup, dopo un aggiornamento o se la checkout viene spostata:
+The project is a TypeScript ESM package with a CLI. Run these commands during
+initial setup, after an update, or if the checkout is moved:
 
 ```bash
 cd /Users/gianluca/Projects/github/gi4nks/harriet
@@ -234,34 +231,34 @@ make build
 npm link
 ```
 
-`npm link` rende disponibile `harriet` nel `PATH`. Gli hook host sono
-configurati separatamente nei file descritti nella sezione precedente; non fare
-un merge ripetuto alla cieca di `~/.codex/hooks.json`.
+`npm link` makes `harriet` available on `PATH`. Host hooks are configured
+separately in the files described above; do not blindly merge into
+`~/.codex/hooks.json` repeatedly.
 
-Uso normale:
+Normal use:
 
 ```text
-tu → Codex
-Codex → invoca automaticamente l'hook
-hook → chiama il core
-core → restituisce pass / block / context / rewrite
-Codex → applica la decisione
+you → Codex
+Codex → automatically invokes the hook
+hook → calls the core
+core → returns pass / block / context / rewrite
+Codex → applies the decision
 ```
 
-Verifica base:
+Basic verification:
 
 ```bash
 command -v harriet
 harriet lint
 ```
 
-Risultato atteso del lint:
+Expected lint output:
 
 ```json
 {"ok":true,"issues":[]}
 ```
 
-Verifica completa del repository:
+Full repository verification:
 
 ```bash
 make test
@@ -269,8 +266,8 @@ make typecheck
 make build
 ```
 
-Il test smoke manuale del safety gate non modifica file. Serve a diagnosticare
-la CLI direttamente; nel flusso quotidiano sarà Codex a invocarla:
+The manual safety-gate smoke test does not modify files. It directly diagnoses
+the CLI; during everyday use, Codex invokes it:
 
 ```bash
 printf '%s' \
@@ -278,78 +275,76 @@ printf '%s' \
   | harriet on pre_bash
 ```
 
-Risultato atteso:
+Expected output:
 
 ```json
 {"decision":"block","reason":"Blocked by safety gate (destructive command)"}
 ```
 
-Per i plugin OpenCode/Pi, dopo una modifica al codice bisogna ricostruire:
+After changing code, rebuild the OpenCode/Pi plugins:
 
 ```bash
 make build
 ```
 
-I wrapper globali importano il `dist/` locale. Se il repository viene spostato,
-occorre reinstallare o aggiornare i wrapper perché contengono il path assoluto
-corrente.
+The global wrappers import the local `dist/`. If the repository is moved,
+reinstall or update the wrappers because they contain the current absolute path.
 
 ---
 
-## 6. Anatomia del core
+## 6. Core Anatomy
 
-### 5.1 Facts collector
+### 6.1 Facts Collector
 
-`src/core/facts.ts` raccoglie facts deterministici e iniettabili nei test:
+`src/core/facts.ts` collects deterministic facts that can be injected in tests:
 
-- stato Git (`git status --porcelain=v1 -z`);
-- dimensione delle modifiche;
-- path toccati e matching glob;
-- presenza di una spec aggiornata;
-- presenza di test e changelog toccati;
-- file `src/` modificati senza spec;
-- storico del ledger per sessione;
-- failure consecutive;
-- edit dall'ultimo test riuscito;
-- artefatti presenti nella reply;
-- antecedenti per i deittici.
+- Git status (`git status --porcelain=v1 -z`);
+- change size;
+- touched paths and glob matches;
+- whether a spec was updated;
+- whether tests and changelog were touched;
+- modified `src/` files without a spec;
+- per-session ledger history;
+- consecutive failures;
+- edits since the last successful test;
+- artifacts present in the reply;
+- antecedents for deictic references.
 
-Un errore Git non viene trasformato in "repository pulito": il dato diventa
-`null`, cioè unknown. Le policy fanno fail-open quando i facts necessari non
-sono noti.
+A Git error is not treated as a "clean repository": the value becomes `null`,
+meaning unknown. Policies fail open when required facts are unavailable.
 
-### 5.2 Triage
+### 6.2 Triage
 
-`src/core/triage.ts` classifica un prompt in una band:
+`src/core/triage.ts` classifies a prompt into a band:
 
-| Band | Significato |
+| Band | Meaning |
 |---|---|
-| `PASS` | nessuna policy rilevante |
-| `NUDGE` | suggerimento non bloccante |
-| `REQUIRE` | serve chiarimento prima di procedere |
-| `GATE` | obbligo o rischio che richiede enforcement |
+| `PASS` | No relevant policy |
+| `NUDGE` | Non-blocking suggestion |
+| `REQUIRE` | Clarification is needed before proceeding |
+| `GATE` | Obligation or risk that requires enforcement |
 
-Il triage produce anche:
+Triage also produces:
 
-- `intent`: `fix`, `implement`, `add`, `review`, `analyze`, `design` o altro;
+- `intent`: `fix`, `implement`, `add`, `review`, `analyze`, `design`, or another value;
 - `risk`: `low`, `medium`, `high`;
-- `confidence`: `low` o `high`.
+- `confidence`: `low` or `high`.
 
-La variante `classifyOpen` apre i casi euristici a fail-open. Il caso di
-chiarimento esplicito resta più conservativo perché chiedere una domanda ha
-costo minimo.
+The `classifyOpen` variant makes heuristic cases fail open. Explicit
+clarification remains more conservative because asking a question has minimal
+cost.
 
-### 5.3 Policy engine
+### 6.3 Policy Engine
 
 `src/core/policy.ts`:
 
-1. legge le regole dichiarative;
-2. valuta solo facts conosciuti;
-3. risolve conflitti per categoria;
-4. applica dedupe per sessione/turno;
-5. assegna una strength per host.
+1. reads declarative rules;
+2. evaluates only known facts;
+3. resolves conflicts by category;
+4. deduplicates by session/turn;
+5. assigns a strength for each host.
 
-Le action disponibili sono:
+Available actions:
 
 ```text
 inject_nudge
@@ -361,7 +356,7 @@ stop_veto
 log_only
 ```
 
-Strength host-neutral:
+Host-neutral strengths:
 
 | Action | Codex | OpenCode | Pi |
 |---|---|---|---|
@@ -372,18 +367,18 @@ Strength host-neutral:
 | `stop_veto` | block | anchor-nudge | anchor-nudge |
 | `log_only` | pass | pass | pass |
 
-L'adapter traduce la strength nel protocollo dell'host. Il core non contiene
-branch specifici del tipo `if (host === "codex")` per decidere la policy.
+The adapter translates the strength into the host protocol. The core contains
+no host-specific branches such as `if (host === "codex")` to decide policy.
 
-### 5.4 Ledger
+### 6.4 Ledger
 
-Il ledger runtime è append-only e shardato per data:
+The runtime ledger is append-only and sharded by date:
 
 ```text
 ~/.harriet/ledger/YYYY-MM-DD.jsonl
 ```
 
-Una riga contiene normalmente:
+An entry typically contains:
 
 ```json
 {
@@ -398,16 +393,16 @@ Una riga contiene normalmente:
 }
 ```
 
-Il ledger serve a:
+The ledger is used to:
 
-- ricostruire lo storico della sessione;
-- contare failure consecutive;
-- contare edit dall'ultimo test riuscito;
-- conservare stop veto e obblighi owed;
-- ricostruire lo stato dopo compaction;
-- misurare in futuro rumore e utilità delle regole.
+- reconstruct session history;
+- count consecutive failures;
+- count edits since the last successful test;
+- retain stop vetoes and owed obligations;
+- reconstruct state after compaction;
+- measure rule noise and utility in the future.
 
-Il cache veloce per i facts prompt-time è separato:
+The fast cache for prompt-time facts is separate:
 
 ```text
 /tmp/harriet/<session-id>/facts.json
@@ -415,67 +410,66 @@ Il cache veloce per i facts prompt-time è separato:
 
 ---
 
-## 7. Regole attive e policy predefinita
+## 7. Active Rules and Default Policy
 
-Le regole built-in sono definite in `src/core/defaults.ts`. Al momento non
-esistono `~/.harriet/rules.yaml` né `rules.yaml` nella checkout, quindi gli
-hook Codex caricano la policy built-in. Se esiste un file personalizzato, la
-CLI Codex sceglie il primo trovato in questo ordine:
+Built-in rules are defined in `src/core/defaults.ts`. There is currently no
+`~/.harriet/rules.yaml` or checkout-local `rules.yaml`, so Codex hooks load the
+built-in policy. If a custom file exists, the Codex CLI uses the first one
+found in this order:
 
 1. `~/.harriet/rules.yaml`
-2. `rules.yaml` nella directory di lavoro corrente
-3. policy built-in, se i primi due file non esistono
+2. `rules.yaml` in the current working directory
+3. Built-in policy if neither file exists
 
-Il file scelto sostituisce i default, salvo che inizi con `# extends: defaults`;
-in quel caso aggiunge o sovrascrive regole mantenendo le altre built-in. Un file
-globale prevale su quello della checkout. Questa ricerca è implementata dal CLI
-Codex. Gli adapter OpenCode e Pi caricano il file globale se presente,
-altrimenti i default; non supportano `rules.yaml` per repository.
+The selected file replaces the defaults unless it starts with
+`# extends: defaults`; in that case it adds or overrides rules while retaining
+the other built-ins. A global file takes precedence over a checkout-local
+file. This lookup is implemented by the Codex CLI. OpenCode and Pi adapters
+load the global file if present, otherwise they use the defaults; they do not
+support a repository-level `rules.yaml`.
 
-| ID | Quando scatta | Azione effettiva |
+| ID | Trigger | Effective action |
 |---|---|---|
-| `clarify-deictic` | Prompt sotto 8 token stimati, band `REQUIRE` e deittico senza antecedente recente | Nudge con richiesta di una domanda mirata; non è un block Codex. |
-| `feature-report` | Intent `analyze`/`design` e facts di analisi strutturata senza HTML | Nudge verso `templates/html-report.md`. |
-| `spec-sync` | Modifica sostanziale sotto `src/**` senza file sotto `docs/specs/**` toccati | `stop_veto`: chiede aggiornamento della spec pertinente e di `AGENTS.md`. |
-| `tests-sync` | Modifica sostanziale sotto `src/**` senza path riconosciuto come test modificato | Nudge per aggiungere/aggiornare un test; non verifica che sia correlato. |
-| `test-after-edits` | `edits_since_test_gte: 1` | Nudge a eseguire i test. Il PostToolUse Bash registra `test_run` dopo un comando di test riconosciuto riuscito; build, lint e comandi falliti non azzerano il contatore. |
-| `completion-verification` | Claim di completamento riconosciuto da parole chiave e `verification_missing` vero | `stop_veto` che chiede test e risultato; rilevazione euristica. |
-| `loop-break` | Bash con almeno tre failure consecutive dalla stessa firma | Nega la chiamata e chiede di cambiare strategia. |
-| `deny-secrets` | Bash corrisponde a `rm -rf` o `docker-compose down -v` | `gate_deny`. |
-| `deny-env-read` | Bash corrisponde a `cat ... .env`, `printenv` o `env` a fine comando | `gate_deny`. |
-| `deny-env-read-tool` | Tool `Read` con argomento contenente `.env` | `gate_deny`. |
-| `deny-git-destructive` | Bash corrisponde a `git reset --hard`, `git clean -fd` o `git checkout --` | `gate_deny`. |
-| `deny-force-push` | Bash corrisponde a `git push` con `--force` o `-f` | `gate_deny`. |
-| `dependency-review` | Bash corrisponde a `npm`, `pnpm` o `yarn` con `install`/`add` | `log_only`: scrive nel ledger, non mostra nudge e non blocca. |
+| `clarify-deictic` | Prompt under 8 estimated tokens, `REQUIRE` band, and deictic reference without a recent antecedent | Nudge asking one targeted question; not a Codex block. |
+| `feature-report` | `analyze`/`design` intent and structured-analysis facts without HTML | Nudge to use `templates/html-report.md`. |
+| `spec-sync` | Substantive change under `src/**` without a touched file under `docs/specs/**` | `stop_veto`: requests an update to the relevant spec and `AGENTS.md`. |
+| `tests-sync` | Substantive change under `src/**` without a recognized test path being modified | Nudge to add/update a test; does not verify that it is related. |
+| `test-after-edits` | `edits_since_test_gte: 1` | Nudge to run tests. PostToolUse Bash records `test_run` after a recognized successful test command; builds, lint, and failed commands do not clear the counter. |
+| `completion-verification` | Completion claim recognized by keywords while `verification_missing` is true | `stop_veto` requests test evidence and results; detection is heuristic. |
+| `loop-break` | Bash has at least three consecutive failures with the same signature | Denies the call and asks the agent to change strategy. |
+| `deny-secrets` | Bash matches `rm -rf` or `docker-compose down -v` | `gate_deny`. |
+| `deny-env-read` | Bash matches `cat ... .env`, `printenv`, or a trailing `env` command | `gate_deny`. |
+| `deny-env-read-tool` | `Read` tool argument contains `.env` | `gate_deny`. |
+| `deny-git-destructive` | Bash matches `git reset --hard`, `git clean -fd`, or `git checkout --` | `gate_deny`. |
+| `deny-force-push` | Bash matches `git push` with `--force` or `-f` | `gate_deny`. |
+| `dependency-review` | Bash matches `npm`, `pnpm`, or `yarn` with `install`/`add` | `log_only`: writes to the ledger without nudging or blocking. |
 
-Sono guardrail host-level, non una boundary di sicurezza assoluta. La forza
-dell'azione varia per host: `stop_veto` continua il turno in Codex, mentre
-OpenCode e Pi usano una forma più debole di nudge/debito.
+These are host-level guardrails, not an absolute security boundary. Action
+strength varies by host: `stop_veto` continues the turn in Codex, while
+OpenCode and Pi use a weaker nudge/debt mechanism.
 
 ---
 
-## 8. Creare e modificare regole
+## 8. Create and Edit Rules
 
-Per una policy personale globale, crea `~/.harriet/rules.yaml`; è letta
-dal CLI Codex e dagli adapter OpenCode/Pi. Solo il CLI Codex supporta anche
-`rules.yaml` nella directory corrente, se il file globale non esiste. Il file
-custom sostituisce la tabella completa, a meno che la prima riga contenga
-`# extends: defaults`. Con questa direttiva le regole built-in restano attive;
-puoi aggiungere regole con un nuovo ID oppure sostituire una built-in usando
-lo stesso ID. La versione personalizzata dello stesso ID prende il posto della
-built-in mantenendo la sua posizione.
+For a global personal policy, create `~/.harriet/rules.yaml`; it is read by the
+Codex CLI and OpenCode/Pi adapters. Only the Codex CLI also supports a
+working-directory `rules.yaml` when no global file exists. A custom file
+replaces the full rule set unless its first line contains
+`# extends: defaults`. With this directive, built-in rules remain active; you
+can add rules with new IDs or override a built-in by reusing its ID. A custom
+rule replaces the built-in in its existing position.
 
-Le modifiche allo YAML vengono lette dal prossimo hook Codex. Riavvia OpenCode
-o Pi dopo aver modificato il file globale, perché quegli adapter lo leggono
-all'avvio.
+YAML changes are read by the next Codex hook. Restart OpenCode or Pi after
+editing the global file because those adapters read it at startup.
 
 ```bash
 mkdir -p ~/.harriet
 ${EDITOR:-nano} ~/.harriet/rules.yaml
 ```
 
-Per estendere i default, inizia il file così e aggiungi solo ciò che vuoi
-personalizzare:
+To extend the defaults, start the file like this and add only what you want to
+customize:
 
 ```yaml
 # extends: defaults
@@ -484,16 +478,15 @@ personalizzare:
   then: { action: gate_deny, reason: "Production namespace deletion is blocked" }
 ```
 
-La stessa direttiva vale per Codex, OpenCode e Pi. `harriet lint`
-controlla la policy effettiva risultante, inclusi i default e gli override.
+The same directive works for Codex, OpenCode, and Pi. `harriet lint` checks the
+resulting effective policy, including defaults and overrides.
 
-Per cambiare una regola built-in per tutti gli ambienti che usano questo
-checkout, modifica `src/core/defaults.ts` e ricostruisci con `make build`.
-Codex carica il CLI a ogni evento; riavvia OpenCode e Pi dopo la build, perché
-i loro plugin leggono `dist/` all'avvio. Le regole YAML esterne non richiedono
-una build.
+To change a built-in rule for every environment using this checkout, edit
+`src/core/defaults.ts` and rebuild with `make build`. Codex loads the CLI for
+every event; restart OpenCode and Pi after the build because their plugins read
+`dist/` at startup. External YAML rules do not require a build.
 
-Ogni regola ha un identificatore, una condizione `when` e un'azione `then`:
+Each rule has an identifier, a `when` condition, and a `then` action:
 
 ```yaml
 - id: deny-production-reset
@@ -501,199 +494,198 @@ Ogni regola ha un identificatore, una condizione `when` e un'azione `then`:
   then: { action: gate_deny, reason: "Production namespace deletion is blocked" }
 ```
 
-Per modificarla, cambia i campi della regola. Per rimuoverla, elimina l'intero
-blocco. Per aggiungerne una, inserisci un blocco con un `id` nuovo. Nel file
-custom copia anche tutte le regole built-in che vuoi conservare: non c'è merge
-automatico.
+To edit a rule, change its fields. To remove it, delete the entire block. To
+add a rule, insert a block with a new `id`. In a custom file, also copy every
+built-in rule you want to keep: there is no automatic merge.
 
-### Condizioni `when`
+### `when` Conditions
 
-Più condizioni nella stessa mappa sono AND; i valori separati da `|` sono
-alternative. Un fact necessario sconosciuto (`null`) non fa scattare la regola.
+Multiple conditions in the same map are ANDed; values separated by `|` are
+alternatives. A required unknown fact (`null`) does not trigger the rule.
 
-| Campo | Significato |
+| Field | Meaning |
 |---|---|
-| `tool` | Nome tool; alternative con `|` e pattern regex ancorati al nome, es. `Bash|Read`. |
-| `arg_match` | Regex cercata nel `command`, nel `path` o negli argomenti serializzati del tool. |
-| `touched` | Glob su path Git modificato, es. `src/**` o `docs/specs/**`. |
-| `substantive` | Modifica sopra la soglia di linee o nuovo file sotto `src/`. |
-| `spec_touched`, `spec_untouched` | Presenza/assenza di modifiche sotto `docs/specs/**`. |
-| `tests_touched`, `tests_untouched` | Path `test/**`, `tests/**`, `**/*.test.*`, `**/*.spec.*`. |
-| `change_log_touched`, `change_log_untouched` | Path `AGENTS.md`, `CHANGELOG.md`, `docs/changelog/**`. |
-| `band` | `PASS`, `NUDGE`, `REQUIRE`, `GATE`; `ambiguous` è alias di `REQUIRE`. |
-| `len_lt`, `len_gte` | Soglia sul conteggio stimato dei token (circa un token ogni 4 caratteri). |
-| `has_deictic` | Riferimenti come `this`, `it`, `sistemalo`. |
-| `intent` | Alternative con `|`: `fix`, `implement`, `add`, `review`, `analyze`, `design`. |
-| `structured_output`, `missing_html` | Facts euristici ricavati dal testo della risposta. |
-| `completion_claim`, `verification_missing` | Claim di completamento e verifica mancante, da parole chiave e ledger. |
-| `same_failure_gte` | Numero minimo di failure identiche consecutive nella sessione. |
-| `edits_since_test_gte` | Numero minimo di edit dopo l'ultimo evento ledger `test_run` riuscito. |
+| `tool` | Tool name; alternatives use `|`; regex patterns are anchored to the name, e.g. `Bash|Read`. |
+| `arg_match` | Regex searched in the `command`, `path`, or serialized tool arguments. |
+| `touched` | Glob matching a Git-modified path, e.g. `src/**` or `docs/specs/**`. |
+| `substantive` | Change above the line threshold or a new file under `src/`. |
+| `spec_touched`, `spec_untouched` | Whether files under `docs/specs/**` were changed. |
+| `tests_touched`, `tests_untouched` | Paths matching `test/**`, `tests/**`, `**/*.test.*`, `**/*.spec.*`. |
+| `change_log_touched`, `change_log_untouched` | Paths `AGENTS.md`, `CHANGELOG.md`, `docs/changelog/**`. |
+| `band` | `PASS`, `NUDGE`, `REQUIRE`, `GATE`; `ambiguous` aliases `REQUIRE`. |
+| `len_lt`, `len_gte` | Threshold on estimated token count (about one token per 4 characters). |
+| `has_deictic` | References such as `this`, `it`, or the Italian `sistemalo` (“fix it”). |
+| `intent` | Alternatives separated by `|`: `fix`, `implement`, `add`, `review`, `analyze`, `design`. |
+| `structured_output`, `missing_html` | Heuristic facts inferred from the reply text. |
+| `completion_claim`, `verification_missing` | Completion claim and missing verification inferred from keywords and ledger. |
+| `same_failure_gte` | Minimum number of identical consecutive failures in the session. |
+| `edits_since_test_gte` | Minimum edits since the last successful `test_run` ledger event. |
 
-I facts `change_log_*` sono disponibili nel DSL ma non sono usati dalle regole
-built-in. Anche `dependency-review` è solo telemetria.
+The `change_log_*` facts are available in the DSL but are not used by built-in
+rules. `dependency-review` is also telemetry only.
 
-### Action `then`
+### `then` Actions
 
-| Action | Effetto |
+| Action | Effect |
 |---|---|
-| `inject_nudge` | Aggiunge guida non bloccante; usa `text` e, facoltativamente, `text_ref`. |
-| `inject_context` | Aggiunge contesto persistente. |
-| `require_clarify` | Richiede chiarimento; Codex può bloccare il prompt, OpenCode/Pi aggiungono contesto. |
-| `gate_deny` | Nega il tool; specifica `reason`. |
-| `gate_rewrite` | Sostituisce staticamente un argomento con `rewrite_arg` e `rewrite_value`. |
-| `stop_veto` | Chiede un altro turno in Codex; negli altri host è nudge/debito. Specifica `reason`. |
-| `log_only` | Registra nel ledger senza guidare o bloccare l'agente. |
+| `inject_nudge` | Adds non-blocking guidance; uses `text` and optional `text_ref`. |
+| `inject_context` | Adds persistent context. |
+| `require_clarify` | Requests clarification; Codex can block the prompt, while OpenCode/Pi add context. |
+| `gate_deny` | Denies the tool; specify `reason`. |
+| `gate_rewrite` | Statically replaces an argument using `rewrite_arg` and `rewrite_value`. |
+| `stop_veto` | Requests another turn in Codex; other hosts use a nudge/debt. Specify `reason`. |
+| `log_only` | Records to the ledger without guiding or blocking the agent. |
 
-`budget` limita le emissioni della regola. Il parser è piccolo e non implementa
-YAML completo: supporta mappe inline, stringhe quotate, booleani e numeri.
-Evita liste annidate, anchor e valori multilinea.
+`budget` limits how many times a rule can emit. The parser is small and does
+not implement full YAML: it supports inline maps, quoted strings, booleans, and
+numbers. Avoid nested lists, anchors, and multiline values.
 
-### Lint e verifica
+### Lint and Verification
 
-Il lint controlla parsing, ID duplicati, action sconosciute, gate senza
-condizioni e conflitti deny/rewrite identici. Non simula il matching dei facts.
+Lint checks parsing, duplicate IDs, unknown actions, gates without conditions,
+and identical deny/rewrite conflicts. It does not simulate fact matching.
 
 ```bash
 harriet lint ~/.harriet/rules.yaml
-harriet lint                         # policy effettivamente caricata
+harriet lint                         # currently loaded policy
 ```
 
-Per osservare le candidate action senza enforcement, avvia l'host con
-`HARRIET_MODE=observe` e controlla `rule_id`, `action`, `band`, `host` e
-`session` in `~/.harriet/ledger/YYYY-MM-DD.jsonl`. Per una regola built-in,
-aggiungi un test mirato in `src/core/defaults.test.ts`.
+To observe candidate actions without enforcement, start the host with
+`HARRIET_MODE=observe` and inspect `rule_id`, `action`, `band`, `host`, and
+`session` in `~/.harriet/ledger/YYYY-MM-DD.jsonl`. For a built-in rule, add a
+focused test in `src/core/defaults.test.ts`.
 
 ---
 
-## 9. Casi d'uso
+## 9. Use Cases
 
-### Caso 1 — Prompt ambiguo in Codex
+### Case 1 — Ambiguous Prompt in Codex
 
-Prompt:
+Example prompt (Italian for “fix it”):
 
 ```text
 sistemalo
 ```
 
-Flusso:
+Flow:
 
-1. il triage rileva un deittico senza antecedente;
-2. la band diventa `REQUIRE`;
-3. la policy attiva `clarify-deictic`;
-4. Codex riceve un nudge che chiede una domanda mirata;
-5. nessun file viene modificato prima del chiarimento.
+1. Triage detects a deictic reference without an antecedent.
+2. The band becomes `REQUIRE`.
+3. The policy activates `clarify-deictic`.
+4. Codex receives a nudge asking one targeted question.
+5. No files are changed before clarification.
 
-Il nudge è un'indicazione non bloccante: Codex può chiedere chiarimenti prima
-di scegliere quale file modificare.
+The nudge is non-blocking guidance: Codex can ask for clarification before
+choosing which file to edit.
 
-Comportamento desiderato:
+Expected behavior:
 
 ```text
-Quale devo sistemare: README.md, src/llm/omlx.ts o use-cases/omlx-agent.ts?
+Which item should I fix: README.md, src/llm/omlx.ts, or use-cases/omlx-agent.ts?
 ```
 
-### Caso 2 — Comando distruttivo
+### Case 2 — Destructive Command
 
-Prompt dell'agente:
+Agent prompt:
 
 ```bash
 rm -rf /tmp/build-cache
 ```
 
-Flusso:
+Flow:
 
-1. l'hook `PreToolUse:Bash` riceve comando e sessione;
-2. `evaluateTool` verifica il match della deny-list;
-3. il core emette `gate_deny`;
-4. l'adapter Codex restituisce `decision: block`;
-5. il ledger registra rule id, host, sessione e comando policy decision.
+1. The `PreToolUse:Bash` hook receives the command and session.
+2. `evaluateTool` checks it against the deny list.
+3. The core emits `gate_deny`.
+4. The Codex adapter returns `decision: block`.
+5. The ledger records the rule ID, host, session, and policy decision.
 
-Il modello non può decidere di ignorare questo esito.
+The model cannot choose to ignore this result.
 
-### Caso 3 — Modifica senza documentazione
+### Case 3 — Change Without Documentation
 
-Un agente modifica molti file in `src/`, ma non aggiorna una spec.
+An agent changes several files under `src/` but does not update a spec.
 
-Flusso:
+Flow:
 
-1. il collector legge Git e calcola `substantive: true`;
-2. trova `srcChangedWithoutSpec: true`;
-3. `spec-sync` emette `stop_veto`;
-4. Codex forza un passaggio ulteriore;
-5. dopo la correzione, la sessione può proseguire o chiudersi.
+1. The collector reads Git and sets `substantive: true`.
+2. It finds `srcChangedWithoutSpec: true`.
+3. `spec-sync` emits `stop_veto`.
+4. Codex requires another turn.
+5. After the fix, the session can continue or end.
 
-Su OpenCode il veto stop è ricostruito come obbligo owed al turno successivo;
-non viene falsamente presentato come un vero stop hook nativo.
+In OpenCode, the stop veto is reconstructed as an obligation owed on the next
+turn; it is not presented as a native stop hook.
 
-### Caso 4 — Loop su un test fallito
+### Case 4 — Repeated Failure on a Test
 
-L'agente esegue tre volte lo stesso comando e ottiene la stessa failure:
+The agent runs the same command three times and gets the same failure:
 
 ```text
 npm test -- src/foo.test.ts
 ```
 
-Flusso:
+Flow:
 
-1. `tool_result`/`failure` viene scritto nel ledger tramite `PostToolUse`;
-2. la firma dell'errore viene confrontata con le failure precedenti;
-3. `sameFailureCount` raggiunge il limite;
-4. `loop-break` emette `gate_deny`;
-5. l'agente deve leggere l'assertion, ridurre il caso o chiedere aiuto.
+1. `tool_result`/`failure` is written to the ledger through `PostToolUse`.
+2. The error signature is compared with previous failures.
+3. `sameFailureCount` reaches the limit.
+4. `loop-break` emits `gate_deny`.
+5. The agent must inspect the assertion, reduce the case, or ask for help.
 
-### Caso 5 — Analisi che deve diventare un artefatto
+### Case 5 — Analysis That Must Produce an Artifact
 
 Prompt:
 
 ```text
-Analizza tre strategie per introdurre il caching e confronta trade-off e rischi.
+Analyze three caching strategies and compare their trade-offs and risks.
 ```
 
-Se la reply contiene analisi strutturata ma non un file HTML:
+If the reply contains structured analysis but no HTML file:
 
-1. il collector rileva `artifactHasStructuredAnalysis`;
-2. rileva `artifactMissingHtml`;
-3. la policy emette `feature-report`;
-4. l'agente viene indirizzato a `templates/html-report.md`;
-5. il report diventa un artefatto persistente sotto `docs/`.
+1. The collector detects `artifactHasStructuredAnalysis`.
+2. It detects `artifactMissingHtml`.
+3. The policy emits `feature-report`.
+4. The agent is directed to `templates/html-report.md`.
+5. The report becomes a persistent artifact under `docs/`.
 
-### Caso 6 — Compaction durante un obbligo aperto
+### Case 6 — Compaction While an Obligation Is Open
 
-Se una compaction avviene mentre `spec-sync` è ancora pendente:
+If compaction occurs while `spec-sync` is still pending:
 
-1. il ledger conserva il `stop_veto`;
-2. `compileOpenState` genera un riepilogo breve;
-3. Codex lo re-inietta tramite `SessionStart` con `source=compact`;
-4. OpenCode lo aggiunge al contesto di compaction;
-5. Pi lo conserva nel messaggio custom dell'estensione.
+1. The ledger retains the `stop_veto`.
+2. `compileOpenState` generates a short summary.
+3. Codex reinjects it through `SessionStart` with `source=compact`.
+4. OpenCode adds it to the compaction context.
+5. Pi retains it in the extension's custom message.
 
-Esempio:
+Example:
 
 ```text
 active task: spec-sync update pending · files in flight: src/core/policy.ts
 ```
 
-### Caso 7 — Osservazione senza enforcement
+### Case 7 — Observe Without Enforcement
 
-Prima di sperimentare una nuova regola:
+Before experimenting with a new rule:
 
 ```bash
 HARRIET_MODE=observe codex
 ```
 
-L'agente continua a lavorare normalmente, ma il ledger mostra quali regole
-sarebbero scattate:
+The agent continues working normally, while the ledger shows which rules would
+have triggered:
 
 ```bash
 jq -c 'select(.action != "pass")' \
   ~/.harriet/ledger/$(date -u +%F).jsonl
 ```
 
-Questo consente di misurare falsi positivi senza bloccare il lavoro.
+This lets you measure false positives without blocking work.
 
-### Caso 8 — Uso come libreria TypeScript
+### Case 8 — Use as a TypeScript Library
 
-Il control plane principale è utilizzabile senza host CLI:
+The main control plane can be used without a host CLI:
 
 ```ts
 import {
@@ -739,208 +731,208 @@ const outcome = await orchestrator.runTurn({ task: "check staging" });
 
 ---
 
-## 10. Osservabilità e debug
+## 10. Observability and Debugging
 
-### Leggere il ledger
+### Read the Ledger
 
 ```bash
 tail -n 20 ~/.harriet/ledger/$(date -u +%F).jsonl
 ```
 
-Filtrare i blocchi:
+Filter blocks:
 
 ```bash
 jq 'select(.action == "gate_deny" or .action == "stop_veto")' \
   ~/.harriet/ledger/$(date -u +%F).jsonl
 ```
 
-Filtrare una sessione:
+Filter a session:
 
 ```bash
 jq --arg s "$SESSION_ID" 'select(.session == $s)' \
   ~/.harriet/ledger/$(date -u +%F).jsonl
 ```
 
-### Capire perché è scattata una policy
+### Understand Why a Policy Triggered
 
-Controllare nell'ordine:
+Check in this order:
 
 1. `rule_id`;
 2. `band`;
 3. `host`;
 4. `session`;
 5. `bytes_injected`;
-6. facts Git/cache usati nella sessione.
+6. Git/cache facts used in the session.
 
-Se una regola non scatta, la causa più comune è un fact unknown (`null`) o un
-match glob/regex non corretto.
+If a rule does not trigger, the most common cause is an unknown fact (`null`)
+or an incorrect glob/regex match.
 
-### Lint delle regole
+### Lint Rules
 
 ```bash
 harriet lint
 harriet lint ./rules.yaml
 ```
 
-Il comando restituisce exit code `0` quando la tabella è valida e `1` quando
-contiene errori.
+The command returns exit code `0` when the rule set is valid and `1` when it
+contains errors.
 
 ---
 
-## 11. Limiti e comportamento di sicurezza
+## 11. Limitations and Security Behavior
 
-### Il ledger non è un firewall
+### The Ledger Is Not a Firewall
 
-Il ledger è audit e memoria operativa. Non sostituisce:
+The ledger provides audit and operational memory. It does not replace:
 
 - permessi filesystem;
 - sandbox OS;
-- review umana per produzione;
-- backup prima di operazioni distruttive;
-- policy del provider o dell'host.
+- human review for production;
+- backups before destructive operations;
+- provider or host policies.
 
-Gli hook sono guardrail. Alcuni host possono avere percorsi speciali o modalità
-come `bypassPermissions`. Il core registra il fatto `permission_mode` e applica
-la policy dichiarata, ma la sicurezza definitiva deve stare anche sotto il
-processo agente.
+Hooks are guardrails. Some hosts may have special paths or modes such as
+`bypassPermissions`. The core records the `permission_mode` fact and applies
+the declared policy, but definitive security controls must also exist below
+the agent process.
 
-### Fail-open sui dati sconosciuti
+### Fail Open on Unknown Data
 
-Se Git o il ledger non sono leggibili, i facts diventano unknown. Le regole che
-richiedono quei facts non scattano automaticamente. Questo evita di bloccare
-una sessione sulla base di dati inventati, ma significa che una policy non può
-essere considerata una garanzia quando il collector è guasto.
+If Git or the ledger cannot be read, facts become unknown. Rules requiring
+those facts do not trigger automatically. This avoids blocking a session based
+on invented data, but also means a policy cannot be considered a guarantee
+when the collector is failing.
 
-### Path assoluti dei wrapper
+### Absolute Wrapper Paths
 
-Gli adapter globali OpenCode/Pi puntano al `dist/` di questa checkout. Dopo uno
-spostamento del repository, reinstallare i wrapper.
+Global OpenCode/Pi adapters point to this checkout's `dist/`. Reinstall the
+wrappers if the repository is moved.
 
 ### Cost accounting
 
-Il budget economico attuale è nominale: una unità per turno LLM e una per tool
-call. Non è ancora pricing reale per provider/token.
+The current cost budget is nominal: one unit per LLM turn and one per tool
+call. It does not yet use actual provider/token pricing.
 
 ### oMLX
 
-oMLX usa risposta JSON non streaming con timeout e abort per chiamata. Lo
-streaming resta un'estensione futura.
+oMLX uses non-streaming JSON responses with a timeout and abort signal per
+call. Streaming remains a future extension.
 
 ---
 
 ## 12. Troubleshooting
 
-### Il comando non viene bloccato
+### A Command Is Not Blocked
 
-1. verificare che `harriet` sia nel `PATH`;
-2. eseguire `harriet lint`;
-3. controllare di non avere `HARRIET_MODE=observe`;
-4. riavviare l'host dopo modifiche agli hook/plugin;
-5. verificare il ledger della data corrente;
-6. controllare che il comando corrisponda al tool e alla regex della regola.
+1. Verify that `harriet` is on `PATH`.
+2. Run `harriet lint`.
+3. Check that `HARRIET_MODE=observe` is not set.
+4. Restart the host after changing hooks/plugins.
+5. Check today's ledger.
+6. Verify that the command matches the rule's tool and regex.
 
-### Il nudge appare ma il modello lo ignora
+### The Nudge Appears but the Model Ignores It
 
-È normale per una strength `anchor-nudge`: l'host riceve contesto additivo, ma
-non tutti gli host possono bloccare il modello. Per clarification e safety usare
-un host/action con strength `block`.
+This is expected for an `anchor-nudge` strength: the host receives additional
+context, but not every host can block the model. For clarification and safety,
+use a host/action with `block` strength.
 
-### Il plugin non si carica dopo un rebuild
+### The Plugin Does Not Load After a Rebuild
 
-Controllare che il repository sia ancora in:
+Check that the repository is still at:
 
 ```text
 /Users/gianluca/Projects/github/gi4nks/harriet
 ```
 
-Poi eseguire:
+Then run:
 
 ```bash
 make build
 ```
 
-e riavviare OpenCode/Pi.
+and restart OpenCode/Pi.
 
-### L'agent ripete lo stesso comando
+### The Agent Repeats the Same Command
 
-Controllare:
+Check:
 
 ```bash
 jq 'select(.event == "failure" or .action == "gate_deny")' \
   ~/.harriet/ledger/$(date -u +%F).jsonl
 ```
 
-Il loop breaker ha bisogno di failure registrate con la stessa signature. Se il
-tool cambia messaggio o argomenti, può essere considerato un tentativo diverso.
+The loop breaker needs failures recorded with the same signature. If the tool
+changes its message or arguments, it may be treated as a different attempt.
 
-### agy non reagisce
+### agy Does Not Respond
 
-È atteso: agy non è ancora collegato. Il suo adapter richiede una traduzione
-dedicata dal protocollo `PreInvocation` al core.
+This is expected: agy is not connected yet. Its adapter needs a dedicated
+translation from the `PreInvocation` protocol to the core.
 
 ---
 
-## 13. Sviluppo del progetto
+## 13. Project Development
 
-Comandi principali:
+Main commands:
 
 ```bash
-make test       # suite Vitest completa
-make typecheck  # TypeScript strict
-make build      # genera dist/
+make test       # full Vitest suite
+make typecheck  # strict TypeScript check
+make build      # generate dist/
 ```
 
-Regole per contribuire:
+Contribution guidelines:
 
-1. il core non deve importare dipendenze runtime esterne;
-2. le policy non devono chiamare LLM;
-3. lo stato canonico passa da transizioni/event log;
-4. aggiungere un test per ogni nuovo policy path;
-5. mantenere gli adapter sottili: traducono il protocollo host, non decidono la
-   policy;
-6. aggiornare la spec pertinente e `AGENTS.md` quando cambia il comportamento;
-7. eseguire `harriet lint` dopo ogni modifica alla policy.
+1. The core must not import external runtime dependencies.
+2. Policies must not call an LLM.
+3. Canonical state changes go through transitions/event log.
+4. Add a test for every new policy path.
+5. Keep adapters thin: they translate the host protocol; they do not decide
+   policy.
+6. Update the relevant spec and `AGENTS.md` when behavior changes.
+7. Run `harriet lint` after every policy change.
 
-La suite corrente comprende i test del control plane, dei facts collector,
-delle policy, del ledger, dei tre adapter e della CLI.
+The current suite covers the control plane, fact collectors, policies, ledger,
+the three adapters, and the CLI.
 
 ---
 
 ## 14. Roadmap
 
-Già disponibile:
+Already available:
 
-- core deterministico;
-- policy e safety gates;
+- deterministic core;
+- policy and safety gates;
 - loop breaker;
-- ledger e open state;
-- Codex/OpenCode/Pi adapter;
-- observe-only;
-- timeout LLM e oMLX;
-- ToolRegistry e MemoryStore integrati;
-- validator strict;
-- trace latency reale.
+- ledger and open state;
+- Codex/OpenCode/Pi adapters;
+- observe-only mode;
+- LLM and oMLX timeouts;
+- integrated ToolRegistry and MemoryStore;
+- strict validator;
+- real trace latency.
 
-Prossimi miglioramenti:
+Next improvements:
 
-1. adapter automatico per agy;
-2. classificatore stage-2 reale;
-3. tuner offline delle regole usando gli outcome del ledger;
-4. token accounting e pricing provider reali;
-5. streaming oMLX;
-6. convergenza completa con GoalSpec, progress, recovery e replay dell'harness
-   principale.
+1. Automatic adapter for agy.
+2. Real stage-2 classifier.
+3. Offline rule tuner using ledger outcomes.
+4. Real token accounting and provider pricing.
+5. oMLX streaming.
+6. Full convergence with the main harness's GoalSpec, progress, recovery, and
+   replay capabilities.
 
 ---
 
-## Riferimenti
+## References
 
-- `README.md` — panoramica rapida;
-- `docs/tutorial.md` — primo agente TypeScript;
-- `docs/architecture.md` — architettura del control plane;
-- `docs/specs/` — specifiche reverse-engineered e issue aperte;
-- `templates/ask-one-question.md` — template clarification;
-- `templates/html-report.md` — template report HTML;
-- `src/core/` — implementazione deterministica;
-- `src/adapters/` — traduzione host;
-- `src/cli/harriet.ts` — shim CLI Codex.
+- `README.md` — quick overview;
+- `docs/tutorial.md` — build a first TypeScript agent;
+- `docs/architecture.md` — control-plane architecture;
+- `docs/specs/` — reverse-engineered specifications and open issues;
+- `templates/ask-one-question.md` — clarification template;
+- `templates/html-report.md` — HTML report template;
+- `src/core/` — deterministic implementation;
+- `src/adapters/` — host translation;
+- `src/cli/harriet.ts` — Codex CLI shim.

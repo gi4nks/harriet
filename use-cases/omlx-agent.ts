@@ -1,20 +1,20 @@
 /**
- * use-case: omlx-agent (LLM reale, zero-dep)
+ * use-case: omlx-agent (real LLM, zero dependencies)
  *
- * Agente orchestrato da harness con un LLM self-hosted via oMLX su localhost
- * (endpoint OpenAI-compatible /chat/completions). Nessuna dipendenza: solo
- * fetch nativo di Node 18+.
+ * Agent orchestrated by the harness with a self-hosted LLM through a local oMLX server
+ * (OpenAI-compatible /chat/completions endpoint). No dependencies: only native
+ * fetch in Node 18+.
  *
- * Configurazione (default = la stessa usata da homo):
+ * Configuration (defaults match those used by homo):
  *   OMLX_BASE_URL=http://localhost:11434/v1
  *   OMLX_MODEL=mlx-community/Qwen2.5-32B-Instruct-4bit
- *   OMLX_API_KEY=<la tua key oMLX>
+ *   OMLX_API_KEY=<your oMLX API key>
  *
- * Esegui:
+ * Run:
  *   OMLX_API_KEY=... npx tsx use-cases/omlx-agent.ts
  *
- * Il modello propone goal_spec + tool_call in JSON; l'harness valida,
- * esegue il tool, valuta il progresso e decide.
+ * The model proposes goal_spec + tool_call as JSON; the harness validates,
+ * executes the tool, evaluates progress, and decides.
  */
 
 import {
@@ -26,12 +26,12 @@ import {
 } from "../src/index.js";
 import { createOmlxLlm } from "../src/llm/omlx.js";
 
-// ── configurazione ────────────────────────────────────────────────
+// ── configuration ────────────────────────────────────────────────
 const OMLX_BASE_URL = process.env.OMLX_BASE_URL ?? "http://localhost:11434/v1";
 const OMLX_MODEL = process.env.OMLX_MODEL ?? "mlx-community/Qwen2.5-32B-Instruct-4bit";
 const OMLX_API_KEY = process.env.OMLX_API_KEY ?? "";
 
-// ── tool: lookup_weather (deterministico, zero I/O reale) ─────────
+// ── tool: lookup_weather (deterministic, no real I/O) ─────────────
 const weatherMeta: ToolMetadata = {
   name: "lookup_weather",
   inputSchema: {
@@ -59,7 +59,7 @@ async function lookupWeather(args: Record<string, unknown>): Promise<Record<stri
   };
 }
 
-// ── orchestratore ─────────────────────────────────────────────────
+// ── orchestrator ──────────────────────────────────────────────────
 const orchestrator = new Orchestrator({
   llm: createOmlxLlm({ baseUrl: OMLX_BASE_URL, model: OMLX_MODEL, apiKey: OMLX_API_KEY, temperature: 0 }),
   log: new EventLog(),
@@ -72,8 +72,8 @@ const outcome: RunOutcome = await orchestrator.runTurn({ city: "Zurich" });
 
 if (outcome.status === "DONE") {
   const current = outcome.state.facts["lookup_weather.current"]?.value;
-  console.log("DONE — meteo:", JSON.stringify(current));
-  console.log("goal soddisfatti:", outcome.state.satisfiedGoals.join(", "));
+  console.log("DONE — weather:", JSON.stringify(current));
+  console.log("satisfied goals:", outcome.state.satisfiedGoals.join(", "));
 } else if (outcome.status === "ESCALATED") {
   console.log("ESCALATED — intent:", JSON.stringify(outcome.intent, null, 2));
 } else {

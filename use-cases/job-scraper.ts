@@ -1,11 +1,11 @@
 /**
  * use-case: job-scraper
  *
- * Agente LLM per cercare annunci di lavoro, estrarne i dettagli e calcolare
- * il match con un profilo CV. Orchestrato da harness con 3 tool,
- * validazione input/output, retry e recovery.
+ * LLM agent for searching job listings, retrieving their details, and scoring
+ * their match against a CV profile. Orchestrated by the harness with 3 tools,
+ * input/output validation, retries, and recovery.
  *
- * Esegui: npx tsx use-cases/job-scraper.ts
+ * Run: npx tsx use-cases/job-scraper.ts
  */
 
 import {
@@ -18,7 +18,7 @@ import {
   RunOutcome,
 } from "../src/index.js";
 
-// ── board fittizia di annunci ─────────────────────────────────────
+// ── mock job board ─────────────────────────────────────────────────
 const MOCK_JOBS = [
   {
     id: "j1",
@@ -208,7 +208,7 @@ async function scoreMatchExecutor(args: Record<string, unknown>) {
   };
 }
 
-// ── LLM scriptato ─────────────────────────────────────────────────
+// ── scripted LLM ──────────────────────────────────────────────────
 const PROFILE = {
   skills: ["TypeScript", "Node.js", "React", "Next.js", "Prisma", "Docker"],
 };
@@ -252,7 +252,7 @@ async function main() {
     ["score_match", scoreMatchMeta],
   ]);
 
-  // ── Scenario 1: flusso completo search → detail → score → DONE ──
+  // ── Scenario 1: complete flow search → detail → score → DONE ───
   {
     const llm = createLlm([
       {
@@ -286,7 +286,7 @@ async function main() {
     printOutcome("Scenario 1: search → detail → score (DONE)", out);
   }
 
-  // ── Scenario 2: stesso tool ripetuto senza avanzare → STAGNATION → RECOVER → ESCALATE ──
+  // ── Scenario 2: same tool repeated without progress → STAGNATION → RECOVER → ESCALATE ──
   {
     const repeatedSearch = { type: "tool_call" as const, tool: "search_jobs", args: { query: "TypeScript" } };
     const llm = createLlm([
@@ -300,8 +300,8 @@ async function main() {
           ],
         },
       },
-      repeatedSearch,   // T2: successo (IG>0, expected 0.5, STRONG_PROGRESS) ma altri predicati non soddisfatti
-      repeatedSearch,   // T3: nessun nuovo fact → IG=0 → STAGNATION → RECOVER
+      repeatedSearch,   // T2: success (IG>0, expected 0.5, STRONG_PROGRESS), but other predicates remain unsatisfied
+      repeatedSearch,   // T3: no new facts → IG=0 → STAGNATION → RECOVER
       repeatedSearch,   // T4: STAGNATION → RECOVER
       repeatedSearch,   // T5: STAGNATION → recovery budget 0 → ESCALATE
       repeatedSearch,
@@ -317,10 +317,10 @@ async function main() {
     });
 
     const out = await o.runTurn({ query: "developer" });
-    printOutcome("Scenario 2: stesso tool ×5 → STAGNATION → RECOVER → ESCALATE", out);
+    printOutcome("Scenario 2: same tool ×5 → STAGNATION → RECOVER → ESCALATE", out);
   }
 
-  // ── Scenario 3: args invalidi → REPAIR → successo ───────────────
+  // ── Scenario 3: invalid args → REPAIR → success ────────────────
   {
     const llm = createLlm([
       {
@@ -331,7 +331,7 @@ async function main() {
           ],
         },
       },
-      { type: "tool_call", tool: "search_jobs", args: { query: 42 } }, // non-string → REPAIR
+      { type: "tool_call", tool: "search_jobs", args: { query: 42 } }, // not a string → REPAIR
       { type: "tool_call", tool: "search_jobs", args: { query: "TypeScript" } },
     ]);
 
@@ -344,10 +344,10 @@ async function main() {
     });
 
     const out = await o.runTurn({ query: "developer" });
-    printOutcome("Scenario 3: args invalidi → REPAIR → successo (DONE)", out);
+    printOutcome("Scenario 3: invalid args → REPAIR → success (DONE)", out);
   }
 
-  // ── Scenario 4: URL inesistente → retry deterministico → RECOVER ──
+  // ── Scenario 4: missing URL → deterministic retry → RECOVER ────
   {
     const llm = createLlm([
       {
@@ -373,7 +373,7 @@ async function main() {
     });
 
     const out = await o.runTurn({ url: "https://jobs.example.com/nope" });
-    printOutcome("Scenario 4: URL inesistente → retry → RECOVER → ESCALATE", out);
+    printOutcome("Scenario 4: missing URL → retry → RECOVER → ESCALATE", out);
   }
 }
 

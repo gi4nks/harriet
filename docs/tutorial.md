@@ -1,18 +1,18 @@
-# Tutorial — Build your first agent
+# Tutorial — Build Your First Agent
 
-In 10 minuti costruisci un agente LLM che cerca e prenota voli, orchestrato da **Harriet**.
+In 10 minutes, build an LLM agent that searches for and books flights, orchestrated by **Harriet**.
 
-## Prerequisiti
+## Prerequisites
 
 - Node.js ≥ 18
-- Progetto con `"type": "module"` e `harriet` installato
-- `tsx` per eseguire TypeScript senza build (`npx tsx <file>`)
+- A project with `"type": "module"` and `harriet` installed
+- `tsx` to run TypeScript without a build (`npx tsx <file>`)
 
 ---
 
-## Step 1 — Definisci i tool
+## Step 1 — Define the Tools
 
-Ogni tool che l'agente può chiamare va dichiarato con i suoi **metadati** e il suo **esecutore**.
+Declare every tool available to the agent with its **metadata** and **executor**.
 
 ```ts
 import { ToolMetadata } from "harriet";
@@ -42,18 +42,19 @@ const searchFlightsMeta: ToolMetadata = {
 };
 
 async function searchFlights(args: Record<string, unknown>) {
-  // In produzione: chiamata API, query database, etc.
+  // In production: API call, database query, etc.
   return { flights: [{ number: "AZ123", price: 210 }] };
 }
 ```
 
-Il campo `produces` dice al harness quali fact key questo tool emette. Dopo l'esecuzione, il risultato `{ flights: [...] }` viene mappato su `state.facts["search_flights.flights"]`.
+The `produces` field tells the harness which fact keys this tool emits. After execution,
+the result `{ flights: [...] }` is mapped to `state.facts["search_flights.flights"]`.
 
 ---
 
-## Step 2 — Costruisci l'adattatore LLM
+## Step 2 — Build the LLM Adapter
 
-L'LLM riceve un contesto testuale (fatti noti, goal, recovery directives) e risponde con una `LlmProposal`.
+The LLM receives a text context (known facts, goal, recovery directives) and returns an `LlmProposal`.
 
 ```ts
 import { LlmInterface, LlmProposal } from "harriet";
@@ -70,7 +71,7 @@ function createLlm(script: LlmProposal[]): LlmInterface {
 }
 ```
 
-In produzione sostituisci `plan` con una vera chiamata API (OpenAI, Anthropic, Gemini, Ollama). Il contesto che l'LLM riceve contiene:
+In production, replace `plan` with a real API call (OpenAI, Anthropic, Gemini, Ollama). The context received by the LLM contains:
 
 ```
 # policy
@@ -79,7 +80,7 @@ You propose actions only. Harriet decides.
 # state
 {"destination":{"value":"JFK","source":"USER","confidence":"EXPLICIT",...}}
 
-# recovery  (solo durante REPAIR/RECOVERY)
+# recovery (only during REPAIR/RECOVERY)
 objective: spec-1
 directives:
 - Fix the failed tool call. Do not repeat the invalid argument.
@@ -87,13 +88,13 @@ directives:
 
 ---
 
-## Step 3 — Collega tutto nell'Orchestrator
+## Step 3 — Connect Everything in the Orchestrator
 
 ```ts
 import { Orchestrator, EventLog, EMPTY_BUDGET } from "harriet";
 
 const llm = createLlm([
-  // 1. proponi il goal
+  // 1. Propose the goal
   {
     type: "goal_spec",
     spec: {
@@ -102,7 +103,7 @@ const llm = createLlm([
       ],
     },
   },
-  // 2. chiama il tool
+  // 2. Call the tool
   { type: "tool_call", tool: "search_flights", args: { from: "FCO", to: "JFK" } },
 ]);
 
@@ -117,43 +118,43 @@ const orchestrator = new Orchestrator({
 
 ---
 
-## Step 4 — Esegui
+## Step 4 — Run It
 
 ```ts
 const outcome = await orchestrator.runTurn({ destination: "JFK" });
 
 if (outcome.status === "DONE") {
-  console.log("Voli trovati:", outcome.state.facts["search_flights.flights"]?.value);
-  console.log("Goal soddisfatti:", outcome.state.satisfiedGoals);
+  console.log("Flights found:", outcome.state.facts["search_flights.flights"]?.value);
+  console.log("Satisfied goals:", outcome.state.satisfiedGoals);
 } else if (outcome.status === "ESCALATED") {
   console.log("Escalation:", outcome.intent);
 } else {
-  console.log("Abortito:", outcome.reason);
+  console.log("Aborted:", outcome.reason);
 }
 ```
 
-Output atteso:
+Expected output:
 
 ```
-Voli trovati: [{ number: "AZ123", price: 210 }]
-Goal soddisfatti: p1
+Flights found: [{ number: "AZ123", price: 210 }]
+Satisfied goals: p1
 ```
 
 ---
 
-## Resultati possibili
+## Possible Outcomes
 
-L'`outcome` restituito da `runTurn` è uno di tre tipi:
+The `outcome` returned by `runTurn` has one of three statuses:
 
-| Status | Significato | Azione consigliata |
-|--------|-------------|--------------------|
-| `DONE` | Tutti i predicati del goal sono soddisfatti | Usa `outcome.state.facts` per il risultato |
-| `ESCALATED` | Budget esaurito, loop rilevato, o richiesta dell'agente | Intervieni manualmente o riavvia con nuovi budget |
-| `ABORTED` | Errore irrecuperabile (es. goal spec invalido senza budget repair) | Controlla `outcome.reason`, correggi e riprova |
+| Status | Meaning | Recommended action |
+|--------|---------|--------------------|
+| `DONE` | All goal predicates are satisfied | Read the result from `outcome.state.facts` |
+| `ESCALATED` | Budget exhausted, loop detected, or agent requested help | Intervene manually or restart with new budgets |
+| `ABORTED` | Unrecoverable error (e.g. invalid goal spec with no repair budget) | Inspect `outcome.reason`, fix the issue, and retry |
 
 ---
 
-## Cosa succede dentro al loop
+## What Happens Inside the Loop
 
 ```
 Turn 0: user input → state.facts["destination"] = { value: "JFK", confidence: "EXPLICIT" }
@@ -172,55 +173,55 @@ Turn 2: LLM → tool_call(search_flights, {from:"FCO",to:"JFK"})
 
 ---
 
-## Gestione errori
+## Error Handling
 
-### Argomenti invalidi
+### Invalid Arguments
 
-Se l'LLM propone `args` che non rispettano `inputSchema`, il harness **non esegue il tool**. Invece:
+If the LLM proposes `args` that do not match `inputSchema`, the harness **does not execute the tool**. Instead:
 
-1. Emette un `handleValidationFailure` con i dettagli delle violazioni.
-2. Se c'è budget `repairAttemptsRemaining`, invia feedback strutturato nel prompt successivo (REPAIR mode).
-3. L'LLM riceve esattamente cosa ha sbagliato e può correggere.
+1. It emits `handleValidationFailure` with details of the violations.
+2. If `repairAttemptsRemaining` budget is available, structured feedback is sent in the next prompt (REPAIR mode).
+3. The LLM receives exactly what was wrong and can correct it.
 
 ```ts
-// Secondo tentativo con args corretti → DONE
+// Second attempt with corrected args → DONE
 ```
 
-### Tool transiente
+### Transient Tool Failure
 
-Se un tool lancia eccezione e ha `retryPolicy`, il harness ritenta nello stesso turno LLM (nessun costo extra):
+If a tool throws and has a `retryPolicy`, the harness retries in the same LLM turn (no additional LLM cost):
 
 ```ts
 retryPolicy: { maxAttempts: 3, backoffMs: 100 }
 ```
 
-Dopo `maxAttempts` tentativi, il fallimento viene registrato come `TRANSIENT_ERROR` e il progress engine reagisce (REGRESSION → RECOVER).
+After `maxAttempts` attempts, the failure is recorded as `TRANSIENT_ERROR` and the progress engine responds (REGRESSION → RECOVER).
 
-### Tool sconosciuto
+### Unknown Tool
 
-Un `tool_call` per un tool non registrato produce un fallimento `IMPOSSIBLE`. Se ripetuto con la stessa firma, il loop-breaker scala dopo `sameFailureLimit` occorrenze.
+A `tool_call` for an unregistered tool produces an `IMPOSSIBLE` failure. If repeated with the same signature, the loop breaker escalates after `sameFailureLimit` occurrences.
 
 ---
 
-## Personalizza i budget
+## Customize Budgets
 
 ```ts
 const orchestrator = new Orchestrator({
   // ...
   budgets: {
     ...EMPTY_BUDGET,
-    modelTurnsRemaining: 10,       // max 10 proposte LLM
-    toolCallsRemaining: 20,        // max 20 chiamate tool
-    repairAttemptsRemaining: 2,    // max 2 correzioni su args invalidi
-    recoveryAttemptsRemaining: 1,  // max 1 cambio strategia
-    sameFailureLimit: 5,           // tollera 5 failure identici prima di escalare
+    modelTurnsRemaining: 10,       // max 10 LLM proposals
+    toolCallsRemaining: 20,        // max 20 tool calls
+    repairAttemptsRemaining: 2,    // max 2 corrections for invalid args
+    recoveryAttemptsRemaining: 1,  // max 1 strategy change
+    sameFailureLimit: 5,           // tolerate 5 identical failures before escalation
   },
 });
 ```
 
 ---
 
-## Debug & Audit
+## Debugging and Audit
 
 ### Event Log
 
@@ -229,19 +230,19 @@ const log = new EventLog();
 const orchestrator = new Orchestrator({ ..., log });
 
 const outcome = await orchestrator.runTurn({ destination: "JFK" });
-console.log(log.all()); // array di tutti gli eventi di transizione stato
+console.log(log.all()); // array of all state transition events
 ```
 
-### Trace + Replay
+### Trace and Replay
 
 ```ts
 import { summarizeTraces, replay } from "harriet";
 
-// Dopo una run:
+// After a run:
 const summary = summarizeTraces(traces);
 console.log(summary); // { modelTurns, toolCalls, escalations, recoveries, repairSuccess }
 
-// Riproduci senza LLM:
+// Replay without an LLM:
 await replay(traces, (event) => {
   console.log(event.phase, event.timestamp);
 });
@@ -249,11 +250,11 @@ await replay(traces, (event) => {
 
 ---
 
-## Prossimi passi
+## Next Steps
 
-1. Sostituisci l'LLM scriptato con una vera API (OpenAI, Anthropic, Ollama).
-2. Aggiungi più tool: `book_flight`, `cancel_flight`, `lookup_weather`.
-3. Crea `GoalSpec` con più predicati e pesi differenziati.
-4. Collega `MemoryStore` per retention scoring su turni multipli.
+1. Replace the scripted LLM with a real API (OpenAI, Anthropic, Ollama).
+2. Add more tools: `book_flight`, `cancel_flight`, `lookup_weather`.
+3. Create a `GoalSpec` with more predicates and different weights.
+4. Connect `MemoryStore` for retention scoring across multiple turns.
 
-Il file `use-cases/flight-booking.ts` contiene 4 scenari completi eseguibili con `make demo`.
+The file `use-cases/flight-booking.ts` contains four complete runnable scenarios (`make demo`).

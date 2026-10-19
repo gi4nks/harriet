@@ -57,7 +57,7 @@ before relying on a particular event or response field.
 Requirements: Node.js 18 or newer and npm.
 
 ```bash
-git clone https://gitea.example.invalid/owner/harriet.git
+git clone https://YOUR_GITEA_HOST/YOUR_USERNAME/harriet.git
 cd harriet
 npm ci
 npm test
