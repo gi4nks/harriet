@@ -25,6 +25,7 @@ const ACTION_KINDS: readonly ActionKind[] = [
 ];
 
 export interface RuleWhen {
+  event?: "prompt" | "stop";
   touched?: string;
   substantive?: boolean;
   spec_touched?: boolean;
@@ -50,6 +51,7 @@ export interface RuleWhen {
 
 export interface RuleThen {
   action: ActionKind;
+  dedupe_scope?: "session" | "none";
   text_ref?: string;
   text?: string;
   obligation?: string;
@@ -82,6 +84,7 @@ export interface Action {
 export interface PolicyEvaluateOptions {
   sessionId?: string;
   turnId?: number | string;
+  event?: "prompt" | "stop";
   emitted?: Set<string>;
 }
 
@@ -255,7 +258,8 @@ export function parseRules(source: string): { rules: Rule[]; errors: string[] } 
   return { rules, errors };
 }
 
-function matchWhen(when: RuleWhen, band: Band, facts: TurnFacts): boolean {
+function matchWhen(when: RuleWhen, band: Band, facts: TurnFacts, event: "prompt" | "stop"): boolean {
+  if (when.event !== undefined && when.event !== event) return false;
   if (when.touched !== undefined) {
     if (facts.touchedPaths === null) return false;
     if (!facts.touchedPaths.some((p) => matchGlob(p, when.touched!))) return false;
@@ -369,8 +373,11 @@ function rulesToActions(selected: Rule[], opts: PolicyEvaluateOptions): Action[]
       actions.push(toAction(r, opts, `${r.id}|${opts.sessionId ?? ""}|${opts.turnId ?? ""}`));
       continue;
     }
-    const dedupeKey = `${r.id}|${opts.sessionId ?? ""}`;
-    if (opts.emitted?.has(dedupeKey)) continue;
+    const scope = r.then.dedupe_scope ?? "session";
+    const dedupeKey = scope === "none"
+      ? `${r.id}|${opts.sessionId ?? ""}|${opts.turnId ?? ""}|${actions.length}`
+      : `${r.id}|${opts.sessionId ?? ""}`;
+    if (scope !== "none" && opts.emitted?.has(dedupeKey)) continue;
     actions.push(toAction(r, opts, dedupeKey));
   }
   return actions;
@@ -401,7 +408,7 @@ export function emittedFromHistory(history: TurnFacts["sessionHistory"]): Set<st
 
 export function evaluate(band: Band, facts: TurnFacts, rules: Rule[] = [], opts: PolicyEvaluateOptions = {}): Action[] {
   const promptRules = rules.filter((r) => r.enabled !== false && !isToolOnly(r.when));
-  const matched = promptRules.filter((r) => matchWhen(r.when, band, facts));
+  const matched = promptRules.filter((r) => matchWhen(r.when, band, facts, opts.event ?? "prompt"));
   return rulesToActions(selectByCategory(matched), opts);
 }
 
@@ -440,6 +447,12 @@ export function lintRules(rules: Rule[]): string[] {
     if (!ACTION_KINDS.includes(r.then.action)) {
       issues.push(`unknown action "${r.then.action}" in rule ${r.id}`);
       continue;
+    }
+    if (r.when.event !== undefined && !["prompt", "stop"].includes(r.when.event)) {
+      issues.push(`rule ${r.id}: event must be "prompt" or "stop"`);
+    }
+    if (r.then.dedupe_scope !== undefined && !["session", "none"].includes(r.then.dedupe_scope)) {
+      issues.push(`rule ${r.id}: dedupe_scope must be "session" or "none"`);
     }
     if (isAlwaysTrue(r.when) && (r.then.action === "stop_veto" || r.then.action === "gate_deny")) {
       issues.push(`rule ${r.id}: always-true \`when\` with a blocking action (${r.then.action})`);

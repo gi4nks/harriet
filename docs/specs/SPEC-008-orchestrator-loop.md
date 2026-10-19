@@ -31,8 +31,9 @@ recovery, escalation) happens here, 100% outside the model.
 1. Seed user input facts (goal, cwd, …) via `applyUserInput`.
 2. `while (budgets.hasCapacity())` (orchestrator.ts:256) — wall-time pre-check
    escalates `wall-time budget exhausted` (orchestrator.ts:262-267).
-3. `spendTurn()`, deep-clone prev state, call `llm.plan(buildContext(...))`
-   (orchestrator.ts:258-282).
+3. `spendTurn()`, deep-clone previous state, then call `planWithDeadline` with
+   the absolute run deadline; the orchestrator propagates an `AbortSignal` and
+   enforces the deadline around the model call (orchestrator.ts:153-164, 278-282).
 4. Dispatch:
    - `goal_spec` → parse (spec-002) → compile → **redundant identical goal**
      counts as no-op (orchestrator.ts:313-330) → else `setGoal` + continue
@@ -61,8 +62,9 @@ the model re-proposing goal_spec because it never saw the goal was registered.
 - No LLM call outside `llm.plan` (the deterministic path is model-free).
 - Tool executors never run on validation or policy failures.
 - Every tool result fact is VERIFIED; every user fact is EXPLICIT/USER.
-- A run always terminates: DONE, ESCALATED, or ABORTED — never hangs
-  (budgets + wall-time).
+- A run bounds its own wait for LLM and tool calls by the wall-time deadline;
+  transport cancellation still depends on each LLM/tool implementation honoring
+  its supplied signal.
 - Identical goal_spec re-proposals escalate NO_ACTION (orchestrator.ts:313-330).
 
 ## 6. UI / UX surface
@@ -95,7 +97,8 @@ progress through `onTurn` (goalHandler, daemon GoalRunner).
 | Output validation → SEMANTIC failure | src/orchestrator.ts:387-397 |
 
 ## 9. Open questions / discrepancies
-- Wall-time is only checked between turns — in-flight LLM calls are not aborted
+- Generic LLM/tool implementations that ignore the supplied `AbortSignal` may
+  continue doing work after the orchestrator's deadline rejection
   (SPEC-ISSUES-004).
 - `recentTurns`/`recoveryMode` are reset after every plan call — only the LAST
   REPAIR feedback reaches the prompt (orchestrator.ts:283-284).

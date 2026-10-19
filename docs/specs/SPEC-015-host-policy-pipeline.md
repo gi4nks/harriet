@@ -17,7 +17,8 @@ host guardrail runtime; it is separate from the embedded goal engine in
 
 - **In scope**: facts available to policy, prompt triage, rule parsing and
   matching, action conflict selection, deduplication, continuation/nudge
-  budgets, observe-only behavior, and tool gates.
+  budgets, observe-only behavior, tool gates, and the implementation spec
+  preflight reminder.
 - **Out of scope**: host-specific response serialization (SPEC-013 and
   SPEC-017), policy source layering and operator commands (SPEC-014), and
   embedded goal/tool execution (SPEC-001…012).
@@ -33,6 +34,9 @@ host guardrail runtime; it is separate from the embedded goal engine in
 - A `Rule` has an ID, optional enabled flag, condition map, and effect
   (`src/core/policy.ts:27-79`). Supported action kinds are enumerated at
   `src/core/policy.ts:8-25`.
+- Prompt actions default to session deduplication. A rule may set
+  `dedupe_scope: none` to emit on every matching event
+  (`src/core/policy.ts:51-60,365-380`).
 - `Action` contains a rule ID, kind, dedupe key, budget, content/rewrite data,
   and declared host strengths (`src/core/policy.ts:69-80`).
 - `TurnOutcome` distinguishes enforceable `actions` from `observedActions`
@@ -48,7 +52,7 @@ host guardrail runtime; it is separate from the embedded goal engine in
 3. `evaluate` filters prompt rules, matches conditions, selects by action
    category/priority, and builds action values (`src/core/policy.ts:258-405`).
 4. `runTurn` caps stop continuations (default one) and nudge/context text
-   (default 500 `nudgeBytes` units), then separates observed from enforceable actions
+   (default 500 UTF-8 bytes of the exact adapter fallback text), then separates observed from enforceable actions
    (`src/core/orchestrator.ts:63-114`).
 5. The run records selected actions, or a `pass` row when none were selected.
 
@@ -86,6 +90,9 @@ dependent facts remain unknown instead of being treated as a match
   `runTurn` calls `classifyOpen` without a stage-two classifier
   (`src/core/triage.ts:170-187`, `src/core/orchestrator.ts:63-66`).
 - Observe-only records candidate actions but returns no enforceable actions.
+- `spec-preflight` matches recognized `fix`, `implement`, and `add` prompt intents and
+  injects a reminder before source edits. It is heuristic and does not verify
+  that the spec was read or selected correctly (`src/core/defaults.ts:14-17`).
 - Host strength declarations do not guarantee that a host will honor a
   response. Adapters own that translation.
 
@@ -108,12 +115,19 @@ ledger records through the CLI commands specified in SPEC-014.
 - **G4 — Observe-only prompt:** Given a matching prompt rule and observe-only
   mode, when `runTurn` executes, then `observedActions` contains the candidate
   while `actions` is empty and a ledger row is produced.
-- **G5 — Nudge budget:** Given a candidate nudge that would exceed the
-  configured length budget, when `runTurn` executes, then that action is not
-  enforceable.
+- **G5 — Nudge byte budget:** Given a candidate nudge whose UTF-8 encoded
+  adapter text would exceed the configured byte budget, when `runTurn` executes,
+  then that action is not enforceable and its ledger byte count uses the same
+  encoded text length.
 - **G6 — Permission bypass behavior:** Given `permission_mode` equal to
   `bypassPermissions` and a matching `gate_deny`, when `evaluateTool` runs,
   then that deny action is filtered from the result.
+- **G7 — Spec preflight on every matching request:** Given a prompt classified
+  as `fix`, `implement`, or `add`, when it is evaluated, then `spec-preflight`
+  injects its review instruction even if the same session emitted it before.
+- **G8 — Italian implementation intent:** Given a prompt using a recognized
+  Italian fix, implementation, or add verb, when it is classified, then it
+  maps to the corresponding intent and can trigger `spec-preflight`.
 
 ## 8. Key Implementation Map
 
@@ -129,9 +143,9 @@ ledger records through the CLI commands specified in SPEC-014.
 - `classifyOpen` exposes an optional asynchronous stage-two classifier helper,
   but the host `runTurn` path does not wire it in. No stage-two model call is
   part of this policy path today.
-- The budget is named `nudgeBytes`, but `runTurn` counts JavaScript string
-  `.length` (UTF-16 code units), not encoded UTF-8 bytes. Non-ASCII content may
-  therefore consume more actual bytes than the accounting records.
+- `nudgeBytes` counts UTF-8 bytes of the adapter's emitted body: inline `text`
+  when present, otherwise the `textRef` fallback. It does not load referenced
+  files; adapters pass the reference as a string.
 - The policy checks `bypassPermissions` only for `gate_deny`; validate whether
   this exception is appropriate for all supported hosts before changing it.
 

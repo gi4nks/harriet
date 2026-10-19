@@ -13,7 +13,7 @@ describe("resolveRuleSource", () => {
   then: { action: log_only }
 `);
     expect(result.errors).toEqual([]);
-    expect(result.rules).toHaveLength(14);
+    expect(result.rules).toHaveLength(15);
     expect(result.rules.find((rule) => rule.id === "clarify-deictic")?.then.text).toBe("My wording");
     expect(result.rules.some((rule) => rule.id === "my-rule")).toBe(true);
   });

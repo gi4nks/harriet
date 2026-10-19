@@ -50,9 +50,9 @@ export interface ClassificationResult {
 }
 
 const INTENT_PATTERNS: [TriageIntent, RegExp][] = [
-  ["fix", /\b(fix|refactor|debug|optimi[sz]e|clean up|repair)\b/i],
-  ["implement", /\b(implement|build)\b/i],
-  ["add", /\b(add|introduce|extend)\b/i],
+  ["fix", /\b(fix|fixing|refactor|debug|debugging|optimi[sz]e|clean up|repair|correggi|correggere|sistema|sistemare|risolvi|risolvere|aggiusta|aggiustare)\b/i],
+  ["implement", /\b(implement|implementa|implementare|build|realizza|realizzare)\b/i],
+  ["add", /\b(add|introduce|extend|aggiungi|aggiungere|introduci|introdurre)\b/i],
   ["review", /\b(review|check|verify|validate|audit)\b/i],
   ["design", /\b(design|architect|schema)\b/i],
   ["analyze", /\b(analy[sz]e|evaluate|assess|examine|investigate|tradeoffs?|trade-?offs?)\b/i],

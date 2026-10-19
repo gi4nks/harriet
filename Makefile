@@ -1,14 +1,25 @@
-.PHONY: build typecheck test demo clean
+.PHONY: build typecheck test coverage release-bootstrap release-dry-run release-apply demo clean
 
 build:
-	npx tsc
-	chmod +x dist/cli/harriet.js
+	npm run build
 
 typecheck:
 	npx tsc --noEmit
 
 test:
-	npx vitest run
+	npm test
+
+coverage:
+	npm run test:coverage
+
+release-bootstrap: build
+	node scripts/release.mjs --bootstrap
+
+release-dry-run: build
+	node scripts/release.mjs --dry-run
+
+release-apply: build
+	node scripts/release.mjs --apply
 
 test-watch:
 	npx vitest

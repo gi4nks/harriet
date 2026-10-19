@@ -37,11 +37,12 @@ of the host guardrails described in the rest of this handbook.
 
 ### Build from source
 
-Requirements: Node.js 18 or newer and npm.
+Runtime: Node.js 18 or newer. Development and CI tests use Node.js 22 or newer.
 
 ```bash
 npm ci
 npm test
+npm run test:coverage
 npm run typecheck
 make build
 npm link
@@ -128,9 +129,11 @@ for tests.
 
 Prompt triage uses deterministic text heuristics and supplied facts. Intent
 labels include `fix`, `implement`, `add`, `review`, `analyze`, `design`, and
-`other`. The classifier recognizes English deictics and selected Italian
-clitic forms. Token count is an estimate based on prompt length, not a model
-tokenizer.
+`other`. The classifier recognizes common Italian action verbs for fixes,
+implementation, and additions, plus English deictics and selected Italian
+clitic forms. Intent detection is heuristic, so unseen phrasing can pass
+without a preflight reminder. Token count is an estimate based on prompt
+length, not a model tokenizer.
 
 The output band is one of `PASS`, `NUDGE`, `REQUIRE`, or `GATE`. A known
 substantive source change without a spec has highest classification priority;
@@ -150,13 +153,14 @@ Harriet rule subset, not arbitrary YAML.
 Current action kinds are `inject_nudge`, `inject_context`, `require_clarify`,
 `gate_deny`, `gate_rewrite`, `stop_veto`, and `log_only`. For conflicting
 blocking actions in a category, policy selects the higher-priority action;
-prompt and log actions may coexist. Prompt interventions are deduplicated by
-rule and session. Tool decisions include the turn in their deduplication key.
+prompt and log actions may coexist. Prompt actions are deduplicated by rule and
+session by default; `dedupe_scope: none` emits on every matching event. Tool
+decisions include the turn in their deduplication key.
 
-`runTurn` allows one stop continuation by default and has a default 500-unit
-nudge/context budget. Although the option is named `nudgeBytes`, the current
-implementation counts JavaScript string `.length`, not UTF-8 bytes; non-ASCII
-text may consume more actual bytes than the budget accounting reflects.
+`runTurn` allows one stop continuation by default and has a default 500-byte
+nudge/context budget. It counts UTF-8 bytes for the exact body the adapter
+emits: inline text, or the reference string when inline text is absent. The
+ledger records the same byte count.
 
 The declared enforcement strengths are:
 
@@ -179,6 +183,7 @@ The defaults in `src/core/defaults.ts` currently include:
 |---|---|
 | `clarify-deictic` | Nudge on a short, unresolved deictic prompt. |
 | `feature-report` | Request an HTML artifact for structured analysis/design requests. |
+| `spec-preflight` | On each recognized fix, implementation, or add request, remind the agent to inspect the spec index and relevant contract before source edits. This is a prompt reminder, not a verified block. |
 | `spec-sync` | Stop a substantive `src/**` change when `docs/specs/**` is untouched. |
 | `tests-sync` | Nudge when substantive source edits have no recognized test-file change. |
 | `test-after-edits` | Nudge when recorded edit/write events remain since the last recognized successful test. |
@@ -473,9 +478,10 @@ Before changing behavior:
 6. Update the relevant issue entry when a documented gap is fixed.
 7. Run tests, typecheck, build, and `harriet lint` when policy changes.
 
-This is a required contributor and agent workflow. It is not currently an
-automated CI gate, so the change summary should identify the reviewed or added
-spec rather than implying that a tool enforced the check.
+The built-in `spec-preflight` rule injects this reminder for recognized
+implementation intents. It does not inspect the spec contents or prove that the
+agent completed the review. The written contributor workflow remains required;
+the reminder is not a verified block or automated CI gate.
 
 The spec registry is [`specs/SPEC-INDEX.md`](specs/SPEC-INDEX.md); the known
 cross-cutting findings are in [`specs/SPEC-ISSUES.md`](specs/SPEC-ISSUES.md).
@@ -485,8 +491,24 @@ trace a behavior to its owning module and tests.
 
 ## 11. Project and release status
 
-Harriet is actively developed. The repository currently has no `LICENSE` file;
-public visibility alone does not grant permission to reuse or redistribute the
-code. Choose and add a license before promoting the project as reusable open
-source. Adapter contracts and built-in policy may evolve; consult the
-specifications and release notes before upgrading.
+Harriet is actively developed and released under the [MIT License](../LICENSE).
+Pull requests run an npm dependency audit, tests with V8 coverage thresholds,
+TypeScript type checking, and a production build. The HTML and LCOV reports are
+published as workflow artifacts. Adapter contracts and built-in policy may
+evolve; consult the specifications before upgrading.
+
+### Semantic versioning and releases
+
+Harriet uses stable `MAJOR.MINOR.PATCH` SemVer. `package.json` is authoritative;
+`package-lock.json` must carry the same version. Annotated Git tags use `vX.Y.Z`.
+Conventional Commit types determine the proposed level: `feat` is minor,
+`fix`/`perf`/`revert` are patch, and `!` or a `BREAKING CHANGE:` footer is major.
+Other commit types do not cause a version bump. Keep user-facing notes in the
+`[Unreleased]` section of the root `CHANGELOG.md`.
+
+Run `make release-dry-run` to inspect the proposal. For the initial tag in a
+checkout without SemVer tags, commit the current version state first and run
+`make release-bootstrap`. `make release-apply` requires a clean worktree and
+creates a release commit plus a local annotated tag. Review and push them to
+the intended remote explicitly. CI validates version tags; it does not publish
+a hosted release or npm package.

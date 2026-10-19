@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { cachePath, readCachedFacts, warmFactsCache, collectCachedFacts, type CacheIo } from "./facts-cache.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { cachePath, defaultCacheIo, readCachedFacts, warmFactsCache, collectCachedFacts, type CacheIo } from "./facts-cache.js";
 import type { Io } from "./facts.js";
 
 const memCache = (initial: string | null): { io: CacheIo; written: Array<[string, string]>; get: () => string | null } => {
@@ -59,6 +62,11 @@ describe("facts-cache — G-6 latency", () => {
     expect(out.facts.sameFailureCount).toBe(1);
   });
 
+  it("treats malformed JSON and cache objects with the wrong shape as cache misses", () => {
+    expect(readCachedFacts("/bad.json", memCache("{").io)).toBeNull();
+    expect(readCachedFacts("/wrong-shape.json", memCache(JSON.stringify({ touchedPaths: [] })).io)).toBeNull();
+  });
+
   it("collects live on cache miss and warms the cache", () => {
     const cache = memCache(null);
     const io: Io & { exec: string[] } = {
@@ -83,5 +91,23 @@ describe("facts-cache — G-6 latency", () => {
       writeFileSync: () => {},
     };
     expect(() => warmFactsCache({ facts: SAMPLE as never, path: "/x/facts.json", io })).not.toThrow();
+  });
+
+  it("does not touch the cache when no cache path is configured", () => {
+    const io = { execSync: () => "", existsSync: () => false, readFileSync: () => "" } as Io;
+    const out = collectCachedFacts({ cwd: "/repo", io });
+    expect(out.fromCache).toBe(false);
+    expect(out.facts.sessionHistory).toEqual([]);
+  });
+
+  it("round-trips through the real filesystem adapter in a disposable temp directory", () => {
+    const root = mkdtempSync(join(tmpdir(), "harriet-facts-cache-"));
+    try {
+      const path = cachePath("test-session", root);
+      warmFactsCache({ facts: SAMPLE as never, path, io: defaultCacheIo });
+      expect(readCachedFacts(path, defaultCacheIo)).toEqual(SAMPLE);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

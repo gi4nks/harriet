@@ -33,9 +33,14 @@ describe("triage.classify (pure, no I/O)", () => {
   describe("verb / intent detection", () => {
     const cases: [string, string][] = [
       ["fix the timeout", "fix"],
+      ["bug fixing for the timeout", "fix"],
+      ["correggi il bug nel timeout", "fix"],
+      ["sistema il bug nel parser", "fix"],
       ["refactor the parser", "fix"],
       ["implement a policy gate", "implement"],
+      ["implementa un controllo sulle spec", "implement"],
       ["add a new tool", "add"],
+      ["aggiungi un controllo per le spec", "add"],
       ["review this diff", "review"],
       ["analyze the rate limiting tradeoff", "analyze"],
       ["design the schema", "design"],

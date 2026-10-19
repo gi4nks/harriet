@@ -31,9 +31,10 @@ Adapters (Codex, Pi, OpenCode) · Configuration and CLI.
 | SPEC-012 | oMLX adapter | Adapters | **Implemented (baseline)** — zero-dep OpenAI-compatible client (localhost:11434/v1) | omlx.test |
 | SPEC-013 | Codex hook protocol | Adapters | **Implemented** — serialize only event-supported fields; restore post-compaction state via `SessionStart(source=compact)` | codex.test |
 | SPEC-014 | Policy configuration and CLI inspection | Policy / Adapters / CLI | **Implemented** — `enabled: false`, global/project rule layers, `harriet rules` and `harriet log` | rule-source, config/rules, cli, Pi/OpenCode adapter tests |
-| SPEC-015 | Host policy pipeline | Host Policy | **Implemented** — facts, triage, rules/actions, budgets, observe-only | facts, triage, policy, defaults, core/orchestrator tests |
+| SPEC-015 | Host policy pipeline | Host Policy | **Implemented** — facts, triage, rules/actions, budgets, observe-only, spec-preflight reminder | facts, triage, policy, defaults, core/orchestrator tests |
 | SPEC-016 | Session ledger and facts cache | Persistence / Host Policy | **Implemented** — date-sharded JSONL, open-state summaries, cache fallback | ledger, facts-cache, facts tests |
 | SPEC-017 | Pi and OpenCode adapter contracts | Adapters | **Implemented** — prompt/tool/session event mappings and host-specific responses | pi.test, opencode.test |
+| SPEC-018 | Semantic versioning and releases | Release / CI | **Implemented** — stable SemVer, Conventional Commit bump selection, changelog and annotated tag workflow | semver.test, release.test.mjs |
 
 ## Cross-cutting findings (SPEC-ISSUES.md)
 

@@ -44,6 +44,12 @@ describe("opencode adapter — chat.message", () => {
     expect(out.parts).toHaveLength(2);
   });
 
+  it("handles missing prompt text and session identity as empty values", () => {
+    const out = { parts: [] as Array<{ type: string; text?: string }> };
+    createHarriet(mkDeps())["chat.message"]({}, out);
+    expect(out.parts).toEqual([]);
+  });
+
   it("observe-only records the candidate but does not append a nudge", () => {
     const out = userParts("sistemalo");
     createHarriet(mkDeps({ observeOnly: true }))["chat.message"]({ sessionID: "s" }, out);
@@ -76,6 +82,22 @@ describe("opencode adapter — tool.execute.before", () => {
     expect(out.args).toEqual({ command: "make test" });
   });
 
+  it("uses recorded failure and edit facts when evaluating a tool call", () => {
+    const rules = `- id: repeated-failure
+  when: { tool: "Bash", same_failure_gte: 3 }
+  then: { action: gate_deny, reason: "change approach" }
+- id: untested-edit
+  when: { tool: "Edit", edits_since_test_gte: 2 }
+  then: { action: gate_deny, reason: "run tests first" }
+`;
+    const hooks = createHarriet(mkDeps({
+      rulesSource: rules,
+      toolFacts: ({ tool }) => tool === "Bash" ? { sameFailureCount: 3 } : { editsSinceTest: 2 },
+    }));
+    expect(() => hooks["tool.execute.before"]({ tool: "Bash" }, { args: {} })).toThrow("change approach");
+    expect(() => hooks["tool.execute.before"]({ tool: "Edit" }, { args: {} })).toThrow("run tests first");
+  });
+
   it("loads project policy from the configured working directory", () => {
     const cwd = mkdtempSync(join(tmpdir(), "harriet-opencode-policy-"));
     try {
@@ -105,6 +127,30 @@ describe("opencode adapter — compacting / permission.ask", () => {
     const output = { status: "ask" as string };
     createHarriet(mkDeps())["permission.ask"]({ permission: "edit" }, output);
     expect(output.status).toBe("ask");
+  });
+
+  it("keeps permission.ask inert even when the compatibility flag is set", () => {
+    const output = { status: "ask" };
+    createHarriet(mkDeps({ permissionAskLive: true }))["permission.ask"]({}, output);
+    expect(output.status).toBe("ask");
+  });
+
+  it("calls the idle seam only for session.idle and tolerates absent session metadata", () => {
+    const seen: string[] = [];
+    const hooks = createHarriet(mkDeps({ onIdle: (session) => seen.push(session) }));
+    hooks.event({ event: { type: "session.idle", properties: { sessionID: "s-1" } } });
+    hooks.event({ event: { type: "session.idle" } });
+    hooks.event({ event: { type: "session.updated", properties: { sessionID: "ignored" } } });
+    expect(seen).toEqual(["s-1", ""]);
+  });
+
+  it("forwards tool result events to the optional result observer", () => {
+    const seen: unknown[] = [];
+    const hooks = createHarriet(mkDeps({ onToolResult: (...args) => seen.push(args) }));
+    const input = { tool: "Bash", sessionID: "s-2" };
+    const output = { args: { command: "make test" } };
+    hooks["tool.execute.after"](input, output);
+    expect(seen).toEqual([["Bash", output, "s-2"]]);
   });
 });
 

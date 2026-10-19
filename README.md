@@ -5,7 +5,8 @@
 The model may propose an action. Harriet evaluates available facts and rules,
 then returns a decision the connected host can apply. It can add context,
 request clarification, block or rewrite selected tool calls, enforce bounded
-continuations, and record decisions locally.
+continuations, remind the agent to review the relevant behavior spec before a
+recognized implementation request, and record decisions locally.
 
 > Harriet is not an operating-system sandbox. It only sees events delivered
 > by a configured host integration and cannot replace host permissions.
@@ -23,11 +24,12 @@ configuration, architecture, examples, and limitations.
 
 ## Build and verify
 
-Requirements: Node.js 18 or newer and npm.
+Runtime: Node.js 18 or newer. Development and CI tests use Node.js 22 or newer.
 
 ```bash
 npm ci
 npm test
+npm run test:coverage
 npm run typecheck
 make build
 npm link
@@ -37,6 +39,24 @@ The source has no third-party runtime dependencies. `npm link` exposes the
 `harriet` CLI locally. The [Codex hook example](docs/codex-hooks.example.json)
 must be merged with existing host hooks; Pi and OpenCode integrations require
 host-specific wiring.
+
+## Versioning and releases
+
+Harriet uses stable Semantic Versioning (`MAJOR.MINOR.PATCH`), with
+`package.json` as the source of truth and `package-lock.json` kept in sync.
+Release tags use the `vX.Y.Z` form. Release levels are derived from
+[Conventional Commits](https://www.conventionalcommits.org/): `feat` selects a
+minor bump, `fix`/`perf`/`revert` select a patch bump, and `!` or a
+`BREAKING CHANGE:` footer selects a major bump. Other commit types do not
+trigger a release.
+
+Record user-facing changes under `[Unreleased]` in `CHANGELOG.md`. For the
+first release in a checkout with no SemVer tags, commit the current version
+state and run `make release-bootstrap`, then push the annotated baseline tag
+to the intended remote. Review the proposed bump with `make release-dry-run`.
+`make release-apply` requires a clean worktree and creates the version/changelog
+commit and annotated local tag. Review and push both explicitly; this command
+does not publish a hosted release or package.
 
 ## Try the embedded engine
 
@@ -55,9 +75,14 @@ not call a real model or connect to the host policy adapters.
   contracts and acceptance criteria.
 - [Codex hook example](docs/codex-hooks.example.json)
 
+## License
+
+Harriet is released under the [MIT License](LICENSE).
+
 ## Project status
 
-Harriet is actively developed. The repository currently has no `LICENSE` file;
-public visibility alone does not grant permission to reuse or redistribute the
-code. Please review the handbook and specifications before relying on an
-adapter or policy in a workflow.
+Harriet is actively developed. Pull requests run an npm dependency audit, tests
+with coverage gates, TypeScript type checking, and a production build. The CI
+job publishes the HTML and LCOV coverage reports as artifacts. Please review
+the handbook and specifications before relying on an adapter or policy in a
+workflow.

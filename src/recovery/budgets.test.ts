@@ -31,4 +31,27 @@ describe("BudgetManager", () => {
     expect(b.get().estimatedCostRemaining).toBe(0);
     expect(b.hasCapacity()).toBe(false);
   });
+
+  it("spends repair and recovery limits and preserves them in an independent clone", () => {
+    const b = new BudgetManager({ ...EMPTY_BUDGET, repairAttemptsRemaining: 2, recoveryAttemptsRemaining: 2 });
+    b.spendRepair();
+    b.spendRecovery();
+    b.decrement("repair");
+    b.decrement("recovery");
+    b.decrement("sameFailure");
+    const clone = b.clone();
+    expect(clone.get().repairAttemptsRemaining).toBe(0);
+    expect(clone.get().recoveryAttemptsRemaining).toBe(0);
+    expect(clone.sameFailureExceeded()).toBe(false);
+    clone.decrement("sameFailure");
+    expect(clone.sameFailureExceeded()).toBe(false);
+    expect(b.sameFailureExceeded()).toBe(false);
+  });
+
+  it("clamps nominal cost at zero when turns or tool calls are overspent", () => {
+    const b = new BudgetManager({ ...EMPTY_BUDGET, estimatedCostRemaining: 0 });
+    b.spendTurn();
+    b.spendToolCall();
+    expect(b.get().estimatedCostRemaining).toBe(0);
+  });
 });

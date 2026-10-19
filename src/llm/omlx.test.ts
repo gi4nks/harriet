@@ -38,6 +38,7 @@ describe("createOmlxLlm", () => {
       text: async () => "",
       json: async () => ({
         choices: [{ message: { content: '{"type":"tool_call","tool":"lookup_weather","args":{"city":"Zurich"}}' } }],
+        usage: { prompt_tokens: 123, completion_tokens: 7 },
       }),
     }));
     vi.stubGlobal("fetch", fetchMock);
@@ -49,7 +50,12 @@ describe("createOmlxLlm", () => {
     });
     const proposal = await llm.plan("some context");
 
-    expect(proposal).toEqual({ type: "tool_call", tool: "lookup_weather", args: { city: "Zurich" } });
+    expect(proposal).toEqual({
+      type: "tool_call",
+      tool: "lookup_weather",
+      args: { city: "Zurich" },
+      usage: { inputTokens: 123, outputTokens: 7 },
+    });
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("http://localhost:11434/v1/chat/completions");
     expect(init.headers).toMatchObject({ authorization: "Bearer test-key" });

@@ -11,6 +11,11 @@ export const DEFAULT_RULES_SOURCE = `# harriet default policy — safety, verifi
   when: { intent: "analyze|design", structured_output: true }
   then: { action: inject_nudge, text_ref: "templates/html-report.md", text: "Structured analysis requested. Produce a tractable HTML report in docs/ (tradeoffs + decision record). see templates/html-report.md" }
 
+# Before each recognized implementation request, inspect the matching behavior contract.
+- id: spec-preflight
+  when: { event: prompt, intent: "fix|implement|add" }
+  then: { action: inject_nudge, dedupe_scope: none, text: "Before editing source, inspect docs/specs/SPEC-INDEX.md and the relevant contract. Update that spec or create one if missing; for an internal-only change, record 'Spec impact: none'. Complete this check before source edits." }
+
 # UC-3 — substantive change → architecture/spec doc obligation
 - id: spec-sync
   when: { touched: "src/**", substantive: true, spec_untouched: true }

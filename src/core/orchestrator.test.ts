@@ -98,6 +98,28 @@ describe("A4 runTurn — decisions", () => {
     expect(out.actions[0]!.kind).toBe("inject_context");
     expect(out.rows.find((r) => r.action === "inject_context")!.bytes_injected).toBe(13);
   });
+
+  it("counts UTF-8 bytes for non-ASCII nudges in both budget and ledger", () => {
+    const extra: Rule[] = [
+      { id: "emoji", when: { band: "PASS" }, then: { action: "inject_nudge", text: "😀" } },
+    ];
+    const event = { prompt: "ciao", host: "codex" as const, session: "s", turnId: 10 };
+    const rejected = runTurn(event, { rules: extra, budgets: { nudgeBytes: 3 } });
+    expect(rejected.actions).toEqual([]);
+    expect(rejected.rows[0]!.action).toBe("pass");
+
+    const accepted = runTurn(event, { rules: extra, budgets: { nudgeBytes: 4 } });
+    expect(accepted.actions).toHaveLength(1);
+    expect(accepted.rows[0]!.bytes_injected).toBe(4);
+  });
+
+  it("counts the adapter fallback text reference once when no inline text is provided", () => {
+    const extra: Rule[] = [
+      { id: "reference", when: { band: "PASS" }, then: { action: "inject_context", text_ref: "é.md" } },
+    ];
+    const out = runTurn({ prompt: "ciao", host: "codex", session: "s", turnId: 11 }, { rules: extra });
+    expect(out.rows[0]!.bytes_injected).toBe(new TextEncoder().encode("é.md").byteLength);
+  });
 });
 
 describe("A4 runTurn — ledger wiring", () => {

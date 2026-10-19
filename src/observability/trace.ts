@@ -4,7 +4,7 @@ export interface TraceEvent {
   timestamp: string;
   phase: string;
   stateVersion?: number;
-  model?: { name: string; latencyMs: number; inputTokens: number; outputTokens: number };
+  model?: { name: string; latencyMs: number; inputTokens?: number; outputTokens?: number };
   action?: { tool: string; signature: string };
   validation?: { status: string; violations: Array<{ path: string; message: string }> };
   tool?: { status: string; latencyMs: number };

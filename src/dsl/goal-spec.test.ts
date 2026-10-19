@@ -28,4 +28,27 @@ describe("parseGoalSpec", () => {
     if ("predicates" in spec) throw new Error("expected failure");
     expect(spec.some((e) => e.message === "missing required argument")).toBe(true);
   });
+
+  it("rejects malformed top-level values and malformed predicates without throwing", () => {
+    expect(parseGoalSpec(null)).toMatchObject([{ path: "predicates", message: "must be an array" }]);
+    expect(parseGoalSpec({ predicates: [null, 3, "bad"] })).toHaveLength(3);
+  });
+
+  it("reports missing identifiers, weights, operator arguments, and an invalid count", () => {
+    const result = parseGoalSpec({ predicates: [
+      { op: "entity_found", id: "entities", weight: 1, entity: "hotel", count: "many" },
+      { op: "constraint_satisfied", id: "constraint", weight: 1 },
+      { op: "fact_exists", weight: "high", fact: "flight" },
+      { op: "goal_dependency", id: "dependency", weight: 1 },
+      { op: "fact_verified", id: "verified", weight: 1 },
+    ] });
+    expect(Array.isArray(result)).toBe(true);
+    if (Array.isArray(result)) {
+      expect(result.map((error) => error.path)).toContain("predicates[0].count");
+      expect(result.map((error) => error.path)).toContain("predicates[1].constraint");
+      expect(result.map((error) => error.path)).toContain("predicates[2]");
+      expect(result.map((error) => error.path)).toContain("predicates[3].on");
+      expect(result.map((error) => error.path)).toContain("predicates[4].fact");
+    }
+  });
 });

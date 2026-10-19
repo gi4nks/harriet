@@ -119,7 +119,7 @@ export function handleCodexEvent(event: CodexEvent, payload: CodexPayload, deps:
   if (event === "stop") {
     const stopContinuations = deps.stopContinuations ?? (payload.stop_hook_active ? 1 : 0);
     const out = runTurn(
-      { prompt: payload.last_assistant_message ?? "", host: "codex", session, turnId: turnId(payload), facts, stopContinuations },
+      { event: "stop", prompt: payload.last_assistant_message ?? "", host: "codex", session, turnId: turnId(payload), facts, stopContinuations },
       { ...coreDeps(deps), emitted }
     );
     return bestStdout(out.actions);

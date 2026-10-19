@@ -1,4 +1,6 @@
 import { ExecutionState, createInitialState, GoalState, BudgetState, Constraint, ProgressState, GoalPredicate } from "./types.js";
+import type { LlmProposal } from "./llm/proposal.js";
+export type { LlmProposal, LlmUsage } from "./llm/proposal.js";
 import { EventLog } from "./state/event-log.js";
 import { StateManager } from "./state/state-manager.js";
 import { GoalSpec, parseGoalSpec } from "./dsl/goal-spec.js";
@@ -15,13 +17,6 @@ import { MemoryStore } from "./memory/memory.js";
 import { ValidationResult, validateSchema } from "./tools/validator.js";
 import { UserRequestIntent } from "./escalation/intent.js";
 import { fromBudgetExhaustion, fromNoAction, fromRecoveryReason } from "./escalation/policy.js";
-
-export interface LlmProposal {
-  type: "tool_call" | "goal_spec" | "reply";
-  tool?: string;
-  args?: Record<string, unknown>;
-  spec?: GoalSpec;
-}
 
 export interface LlmInterface {
   plan(context: string, options?: { signal?: AbortSignal }): Promise<LlmProposal>;
@@ -316,7 +311,12 @@ export class Orchestrator {
       recentTurns = [];
       recoveryMode = undefined;
       this.record("LLM_PROPOSAL", {
-        model: { name: "llm", latencyMs: Date.now() - modelStartedAt, inputTokens: 0, outputTokens: 0 },
+        model: {
+          name: "llm",
+          latencyMs: Date.now() - modelStartedAt,
+          ...(proposal.usage?.inputTokens !== undefined ? { inputTokens: proposal.usage.inputTokens } : {}),
+          ...(proposal.usage?.outputTokens !== undefined ? { outputTokens: proposal.usage.outputTokens } : {}),
+        },
       });
 
       if (proposal.type === "goal_spec" && proposal.spec) {

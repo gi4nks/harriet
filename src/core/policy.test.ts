@@ -30,17 +30,22 @@ const SAMPLE = `# rules.yaml — shape, not final content
 - id: feature-report
   when: { intent: analyze|design, structured_output: true }
   then: { action: inject_nudge, text_ref: "templates/html-report.md" }
+- id: spec-preflight
+  when: { event: prompt, intent: fix|implement|add }
+  then: { action: inject_nudge, dedupe_scope: none, text: "Before editing source, inspect the spec index and the relevant contract. Update that spec or create one if missing; for internal-only changes, record Spec impact: none." }
 `;
 
 describe("policy.parseRules", () => {
-  it("parses the design-doc sample into three rules", () => {
+  it("parses the design-doc sample including per-event reminder scope", () => {
     const { rules, errors } = parseRules(SAMPLE);
     expect(errors).toEqual([]);
-    expect(rules.map((r) => r.id)).toEqual(["spec-sync", "clarify-deictic", "feature-report"]);
+    expect(rules.map((r) => r.id)).toEqual(["spec-sync", "clarify-deictic", "feature-report", "spec-preflight"]);
     expect(rules[0]!.when).toEqual({ touched: "src/**", substantive: true, spec_untouched: true });
     expect(rules[0]!.then).toEqual({ action: "stop_veto", obligation: "update docs/specs/SPEC-* + changelog" });
     expect(rules[1]!.when).toEqual({ band: "REQUIRE", len_lt: 8, has_deictic: true });
     expect(rules[2]!.when.intent).toBe("analyze|design");
+    expect(rules[3]!.then.dedupe_scope).toBe("none");
+    expect(rules[3]!.when.event).toBe("prompt");
   });
 
   it("ignores comments and blank lines", () => {
@@ -97,6 +102,19 @@ describe("policy.evaluate", () => {
     expect(actions.some((a) => a.ruleId === "feature-report")).toBe(false);
   });
 
+  it("spec-preflight fires for each implementation prompt in the same session", () => {
+    const { rules } = parseRules(SAMPLE);
+    const first = evaluate("PASS", baseFacts({ verbClass: "implement" }), rules, { sessionId: "s", turnId: 1 });
+    const second = evaluate("PASS", baseFacts({ verbClass: "fix" }), rules, {
+      sessionId: "s",
+      turnId: 2,
+      emitted: new Set(["spec-preflight|s"]),
+    });
+
+    expect(first.find((a) => a.ruleId === "spec-preflight")?.text).toMatch(/inspect the spec index/i);
+    expect(second.some((a) => a.ruleId === "spec-preflight")).toBe(true);
+  });
+
   it("spec-sync yields stop_veto with codex block / opencode anchor-nudge", () => {
     const actions = evaluate("GATE", baseFacts({ touchedPaths: ["src/recovery/controller.ts"], substantive: true, specUntouched: true, specTouched: false }), rules);
     const veto = actions.find((a) => a.ruleId === "spec-sync");
@@ -134,6 +152,90 @@ describe("policy.evaluate", () => {
     const actions = evaluate("GATE", baseFacts({ verbClass: "fix" }), gate);
     expect(actions).toHaveLength(1);
     expect(actions[0]!.ruleId).toBe("deny");
+  });
+
+  it("matches the complete fact condition surface when every fact is present", () => {
+    const rule: Rule = {
+      id: "all-facts",
+      when: {
+        event: "prompt", touched: "src/**", substantive: true,
+        spec_touched: true, spec_untouched: false, tests_touched: true,
+        tests_untouched: false, change_log_touched: true, change_log_untouched: false,
+        band: "PASS", len_lt: 10, len_gte: 2, has_deictic: true, intent: "fix|implement",
+        structured_output: true, missing_html: true, completion_claim: true,
+        verification_missing: true, same_failure_gte: 2, edits_since_test_gte: 1,
+      },
+      then: { action: "inject_nudge", text: "review" },
+    };
+    const actions = evaluate("PASS", baseFacts({
+      touchedPaths: ["src/a.ts"], substantive: true,
+      specTouched: true, specUntouched: false, testsTouched: true, testsUntouched: false,
+      changeLogTouched: true, changeLogUntouched: false,
+      promptTokenCount: 5, hasDeictic: true, verbClass: "fix",
+      artifactHasStructuredAnalysis: true, artifactMissingHtml: true,
+      completionClaim: true, verificationMissing: true,
+      sameFailureCount: 3, editsSinceTest: 2,
+    }), [rule]);
+    expect(actions.map((action) => action.ruleId)).toEqual(["all-facts"]);
+  });
+
+  it("fails closed for unavailable or mismatching facts in individual conditions", () => {
+    const cases: Array<{ when: Rule["when"]; facts?: Partial<TurnFacts>; band?: "PASS" | "NUDGE" | "REQUIRE" | "GATE"; event?: "prompt" | "stop" }> = [
+      { when: { event: "stop" } },
+      { when: { touched: "src/**" }, facts: { touchedPaths: null } },
+      { when: { touched: "src/**" }, facts: { touchedPaths: ["docs/a.md"] } },
+      { when: { substantive: true }, facts: { substantive: false } },
+      { when: { spec_touched: true }, facts: { specTouched: false } },
+      { when: { spec_untouched: false }, facts: { specUntouched: true } },
+      { when: { tests_touched: true }, facts: { testsTouched: false } },
+      { when: { tests_untouched: false }, facts: { testsUntouched: true } },
+      { when: { change_log_touched: true }, facts: { changeLogTouched: false } },
+      { when: { change_log_untouched: false }, facts: { changeLogUntouched: true } },
+      { when: { band: "GATE" }, band: "PASS" },
+      { when: { len_lt: 3 }, facts: { promptTokenCount: 5 } },
+      { when: { len_gte: 8 }, facts: { promptTokenCount: 5 } },
+      { when: { has_deictic: true }, facts: { hasDeictic: false } },
+      { when: { intent: "fix|implement" }, facts: { verbClass: null } },
+      { when: { intent: "fix" }, facts: { verbClass: "analyze" } },
+      { when: { structured_output: true }, facts: { artifactHasStructuredAnalysis: null } },
+      { when: { missing_html: true }, facts: { artifactMissingHtml: false } },
+      { when: { completion_claim: true }, facts: { completionClaim: false } },
+      { when: { verification_missing: true }, facts: { verificationMissing: false } },
+      { when: { same_failure_gte: 2 }, facts: { sameFailureCount: null } },
+      { when: { edits_since_test_gte: 2 }, facts: { editsSinceTest: null } },
+    ];
+    for (const [index, testCase] of cases.entries()) {
+      const actions = evaluate(testCase.band ?? "PASS", baseFacts(testCase.facts), [
+        { id: `case-${index}`, when: testCase.when, then: { action: "inject_nudge" } },
+      ], { event: testCase.event ?? "prompt" });
+      expect(actions, JSON.stringify(testCase.when)).toEqual([]);
+    }
+  });
+
+  it("matches tool name alternatives and falls back safely for invalid regexes and sparse args", () => {
+    const rules: Rule[] = [
+      { id: "bad-tool-regex", when: { tool: "(", arg_match: "[" }, then: { action: "gate_deny" } },
+      { id: "path-match", when: { tool: "Read|Edit", arg_match: "secret" }, then: { action: "gate_deny" } },
+      { id: "json-args", when: { arg_match: "\"mode\":\"safe\"" }, then: { action: "gate_rewrite" } },
+    ];
+    expect(evaluateTool({ tool: "(", args: { command: "echo [" } }, rules).map((a) => a.ruleId)).toEqual(["bad-tool-regex"]);
+    expect(evaluateTool({ tool: "Read", args: { path: "/secret.txt" } }, rules).map((a) => a.ruleId)).toEqual(["path-match"]);
+    expect(evaluateTool({ tool: "Custom", args: { mode: "safe" } }, rules).map((a) => a.ruleId)).toEqual(["json-args"]);
+  });
+
+  it("requires known failure and edit counts to satisfy tool thresholds", () => {
+    const rules: Rule[] = [
+      { id: "failures", when: { tool: "Bash", same_failure_gte: 3 }, then: { action: "gate_deny" } },
+      { id: "edits", when: { tool: "Edit", edits_since_test_gte: 2 }, then: { action: "gate_deny" } },
+    ];
+    for (const count of [undefined, null, 2]) {
+      expect(evaluateTool({ tool: "Bash", args: {}, sameFailureCount: count }, rules)).toEqual([]);
+    }
+    for (const count of [undefined, null, 1]) {
+      expect(evaluateTool({ tool: "Edit", args: {}, editsSinceTest: count }, rules)).toEqual([]);
+    }
+    expect(evaluateTool({ tool: "Bash", args: {}, sameFailureCount: 3 }, rules)).toHaveLength(1);
+    expect(evaluateTool({ tool: "Edit", args: {}, editsSinceTest: 2 }, rules)).toHaveLength(1);
   });
 });
 

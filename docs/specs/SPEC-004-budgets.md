@@ -81,8 +81,10 @@ None — library. Lens sets `maxWallTimeMs: 600_000` for self-hosted latency
 | Loop gating + exhaustion escalation | src/orchestrator.ts:256, 460-464 |
 
 ## 9. Open questions / discrepancies
-- `maxWallTimeMs` is checked only at turn boundaries (src/orchestrator.ts:262-267)
-  — an in-flight LLM call is not aborted (SPEC-ISSUES-004).
+- `maxWallTimeMs` is checked between turns and enforced around in-flight LLM
+  and tool calls through deadlines and `AbortSignal` (src/orchestrator.ts:153-164,
+  221-232). Generic transports must honor the signal to stop their underlying
+  work (SPEC-ISSUES-004).
 - `decrement("repair")` duplicates `spendRepair()` semantics — two code paths
   for the same counter (budgets.ts:42-54).
 

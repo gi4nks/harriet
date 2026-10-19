@@ -2,7 +2,8 @@
 
 Discrepancies, dead code, and open questions found while reverse-engineering
 the harness baseline (2026-08-08). Each entry cites `path:line` evidence.
-Status: Open → assigned SPEC / fixed.
+Status: Closed or explicitly accepted by design. Historical dispositions are
+recorded below; current code/spec gaps are tracked as new issues.
 
 The host policy pipeline, session persistence, and Pi/OpenCode adapter
 contracts were previously implemented but had no owning feature specs. Those
@@ -11,14 +12,16 @@ specification coverage, not a claim that the underlying code changed.
 
 ## Orchestrator
 
-- **ISSUE-001 — LlmProposal parsed inside parse.ts but typed in orchestrator.ts**
-  — `parseProposal` returns `LlmProposal` imported from `../orchestrator.js`
-  (src/llm/parse.ts:1) while the orchestrator imports the same union from its
-  own module; the type lives in the orchestrator, not with the parser. Circular
-  but harmless. → cleanup candidate.
-- **ISSUE-002 — Trace `LLM_PROPOSAL` token accounting** — partially fixed 2026-09-19: actual latency is now recorded;
-  Input/output token counts remain `0` because `LlmInterface` does not expose usage
-  metadata yet. Pricing and token accounting remain follow-up work.
+- **ISSUE-001 — Proposal type ownership** — **Fixed 2026-10-19**: `LlmProposal`
+  and optional provider usage now live in `src/llm/proposal.ts`; the orchestrator
+  re-exports the proposal type for compatibility, and the parser imports it
+  from the LLM boundary. The type dependency no longer points into the loop.
+- **ISSUE-002 — Trace `LLM_PROPOSAL` token accounting** — **Fixed 2026-10-19**:
+  LLM proposals can carry optional provider usage; the oMLX adapter maps
+  `prompt_tokens` / `completion_tokens`, and traces record those values.
+  Providers that omit usage leave token fields absent instead of reporting
+  misleading zeroes. Cross-provider pricing is outside scope; no cost is
+  inferred from token counts.
 - **ISSUE-003 — Goal-spec re-proposal loop (fixed 2026-08-08)** — before the
   fix, a model re-proposing an identical goal_spec burned the whole turn budget
   (BUDGET_EXHAUSTED). Now redundant goal_specs (same compiled signatures) count
@@ -33,9 +36,11 @@ specification coverage, not a claim that the underlying code changed.
   deadline, and escalates deterministically; the oMLX adapter now honors the signal
   and has its own per-call timeout. Generic adapters still need to honor the signal
   for transport-level cancellation.
-- **ISSUE-005 — Nominal cost accounting** — `spendTurn`/`spendToolCall` decrement
-  `estimatedCostRemaining` by exactly 1 unit each (src/recovery/budgets.ts:30-40);
-  there is no real pricing model. Documented in code; acceptable for now.
+- **ISSUE-005 — Nominal cost accounting** — **Accepted by design 2026-10-19**:
+  `spendTurn`/`spendToolCall` decrement `estimatedCostRemaining` by one policy
+  unit each (`src/recovery/budgets.ts`); this is a deterministic workload cap,
+  not a currency or provider-price estimate. The field name and docs must retain
+  that distinction. No live pricing is claimed.
 
 ## Tools
 
@@ -53,9 +58,11 @@ specification coverage, not a claim that the underlying code changed.
 
 ## Adapters
 
-- **ISSUE-009 — oMLX adapter streaming** — **Partially fixed 2026-09-19**:
-  per-request timeout and caller `AbortSignal` are now enforced; the adapter still
-  uses non-streaming JSON responses. Streaming remains a follow-up.
+- **ISSUE-009 — oMLX adapter streaming** — **Accepted as out of scope 2026-10-19**:
+  the adapter uses complete JSON responses because Harriet parses one structured
+  proposal per model turn and has no token-stream consumer. Timeout and caller
+  abort are enforced. Streaming can be reconsidered if a host needs incremental
+  proposal display; it is not an open reliability defect today.
 - **ISSUE-010 — Codex Stop context used a non-supported output shape** — **Fixed
   2026-09-28**: serializing an adapter `context` result as
   `hookSpecificOutput.additionalContext` for the `Stop` event caused Codex to
@@ -96,31 +103,37 @@ specification coverage, not a claim that the underlying code changed.
 
 ## Host policy accounting
 
-- **ISSUE-016 — Nudge budget is counted as string length, not bytes** — Open:
-  `DEFAULT_NUDGE_BUDGET` and the `nudgeBytes` option are described as byte
-  limits, but `runTurn` adds JavaScript string `.length` values. UTF-8 text
-  containing non-ASCII characters can therefore exceed the intended byte
-  limit while remaining under the recorded count (`src/core/orchestrator.ts:7-8,87-90`).
-  The user-visible impact and whether to change the public option name or
-  counting semantics should be decided before implementation.
+- **ISSUE-016 — Nudge budget used UTF-16 code units** — **Fixed 2026-10-19**:
+  `runTurn` now measures the UTF-8 byte length of the actual adapter text
+  (`text`, or `textRef` fallback), uses that value for budget enforcement and
+  records the same count in the ledger. Regression coverage includes emoji and
+  non-ASCII references (`src/core/orchestrator.ts` and its tests).
 
 ## Issue-to-spec map
 
 | Issue | Spec (fix target) | Status |
 |---|---|---|
-| 001 | — (cleanup) | Open |
-| 002 | — (pricing model) | Open |
+| 001 | SPEC-009 / LLM boundary | ✅ Fixed 2026-10-19 |
+| 002 | SPEC-011 | ✅ Fixed for reported usage; absent when provider omits it |
 | 003 | SPEC-008 | ✅ Fixed 2026-08-08 |
 | 004 | SPEC-008 | ✅ Fixed 2026-09-19 (signal + deadline; generic transports must honor signal) |
-| 005 | SPEC-004 | Open (by design, nominal) |
+| 005 | SPEC-004 | ✅ Accepted by design: nominal workload units, no pricing claim |
 | 006 | SPEC-007 | ✅ Fixed 2026-09-19 |
 | 007 | SPEC-007 | ✅ Fixed 2026-09-19 |
 | 008 | SPEC-010 | ✅ Fixed 2026-09-19 |
-| 009 | SPEC-012 | ⚠️ Partial: timeout/abort fixed; streaming open |
+| 009 | SPEC-012 | ✅ Accepted scope: non-streaming structured proposal contract |
 | 010 | — (Codex host protocol) | ✅ Fixed 2026-09-28 |
 | 011 | — (Codex verification ledger) | ✅ Fixed 2026-10-11 |
 | 012 | SPEC-013 | ✅ Fixed 2026-10-10 |
 | 013 | SPEC-014 | ✅ Fixed 2026-10-19 |
 | 014 | SPEC-014 | ✅ Fixed 2026-10-19 |
 | 015 | SPEC-014 | ✅ Fixed 2026-10-19 |
-| 016 | SPEC-015 | Open — budget units |
+| 016 | SPEC-015 | ✅ Fixed 2026-10-19: UTF-8 byte accounting |
+| 017 | SPEC-018 | ✅ Fixed 2026-10-19 |
+
+## Release engineering
+
+- **ISSUE-017 — No consistent version/release contract** — **Fixed 2026-10-19**:
+  package version, lockfile, changelog, and release tags had no documented
+  SemVer workflow. Added SPEC-018, a Conventional Commit release helper with
+  dry-run/apply/bootstrap modes, focused SemVer tests, and CI tag validation.

@@ -20,8 +20,9 @@ debugging and regression analysis of past runs.
 - **Entry points**: `TraceRecorder`, `summarizeTraces`, `replay` (public).
 
 ## 3. Data Model
-- `TraceEvent` (src/observability/trace.ts:1-15): `{ phase, ts, data? }` with a
-  `TracePhase` union of all loop phases.
+- `TraceEvent` (src/observability/trace.ts:1-15): execution identity, timestamp,
+  phase, and optional model/tool/progress measurements. Token values are
+  provider-reported and omitted when unavailable.
 - `MetricsSummary` (src/observability/replay.ts:3-9): `{ totalPhases,
   llmCalls, toolCalls, toolFailures, escalations, done, wallMs }`.
 - `EventLog` (src/state/event-log.ts:24) — the state-transition log (SPEC-001),
@@ -36,9 +37,9 @@ debugging and regression analysis of past runs.
    sequence (trace.ts:24).
 
 ### 4.2 Summarization (src/observability/replay.ts:11-20)
-`summarizeTraces(traces)` counts phases into `MetricsSummary` — the basis for
-cost/latency reporting (note: latency/token fields are hard-coded 0 in
-LLM_PROPOSAL, SPEC-ISSUES-002).
+`summarizeTraces(traces)` counts phases into `MetricsSummary`. `LLM_PROPOSAL`
+records actual latency and optional provider token usage; Harriet does not infer
+token counts or provider pricing when a transport omits them.
 
 ### 4.3 Replay (src/observability/replay.ts:21)
 `replay(traces, handler)` iterates the trace sequence calling the handler per

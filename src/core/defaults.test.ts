@@ -36,7 +36,7 @@ describe("Part D — default rules table", () => {
     expect(lintRules(rules)).toEqual([]);
     expect(rules.map((r) => r.id)).toEqual(
       [
-        "clarify-deictic", "feature-report", "spec-sync", "tests-sync", "test-after-edits",
+        "clarify-deictic", "feature-report", "spec-preflight", "spec-sync", "tests-sync", "test-after-edits",
         "completion-verification", "loop-break", "deny-secrets", "deny-env-read",
         "deny-env-read-tool", "deny-git-destructive", "deny-force-push", "dependency-review",
       ]
@@ -97,6 +97,26 @@ describe("UC-2 — structured feature analysis → HTML report artifact", () => 
   it("does not fire when the artifact fact is unknown (fail-open)", () => {
     const { band, facts } = classify("review the parser");
     expect(evaluate(band, facts, rules).some((a) => a.ruleId === "feature-report")).toBe(false);
+  });
+});
+
+describe("UC-2a — implementation prompt → spec preflight reminder", () => {
+  it.each(["implementa un controllo sulle spec", "aggiungi un controllo", "correggi il bug nel parser"])(
+    "reminds before code changes for: %s",
+    (prompt) => {
+      const out = runTurn({ prompt, host: "codex", session: "s", turnId: 1 }, { rules });
+      expect(out.actions.some((a) => a.ruleId === "spec-preflight")).toBe(true);
+    }
+  );
+
+  it("does not emit an implementation reminder for a review-only prompt", () => {
+    const out = runTurn({ prompt: "review the parser contract", host: "codex", session: "s", turnId: 1 }, { rules });
+    expect(out.actions.some((a) => a.ruleId === "spec-preflight")).toBe(false);
+  });
+
+  it("does not emit a prompt preflight reminder during a Codex stop check", () => {
+    const out = runTurn({ event: "stop", prompt: "add caching", host: "codex", session: "s", turnId: 1 }, { rules });
+    expect(out.actions.some((a) => a.ruleId === "spec-preflight")).toBe(false);
   });
 });
 

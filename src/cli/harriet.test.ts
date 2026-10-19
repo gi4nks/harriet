@@ -1,4 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 import { runCli } from "./harriet.js";
 
 const RULES = `- id: deny
@@ -116,5 +119,53 @@ describe("harriet CLI — lint (E3)", () => {
     expect(res.stdout).not.toContain("-> pass");
     expect(res.stdout).toContain("rule-39");
     expect(res.stdout).not.toContain("rule-9 ");
+  });
+
+  it("fails safely when effective rules are invalid or policy loading throws", () => {
+    const invalid = runCli(["rules"], "", {
+      policyLoader: () => ({ rules: [], errors: ["bad policy"], sources: ["project"] }),
+    });
+    expect(invalid.exitCode).toBe(1);
+    expect(invalid.stdout).toContain("Invalid policy: bad policy");
+
+    const thrown = runCli(["rules"], "", { policyLoader: () => { throw new Error("unreadable"); } });
+    expect(thrown.exitCode).toBe(1);
+    expect(thrown.stdout).toContain("Unable to load policy: unreadable");
+  });
+
+  it("returns an empty status for an empty ledger and a safe message when ledger reading fails", () => {
+    expect(runCli(["status"], "", { ledgerRows: () => [] })).toEqual({
+      stdout: "No Harriet interventions recorded today.\n",
+      exitCode: 0,
+    });
+    const failed = runCli(["log"], "", { ledgerRows: () => { throw new Error("unreadable"); } });
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stdout).toContain("Unable to read Harriet ledger: unreadable");
+  });
+
+  it("reports an unreadable explicit rules file without crashing", () => {
+    const out = runCli(["lint", "/path/that/does/not/exist/harriet.yaml"], "", deps);
+    expect(out.exitCode).toBe(1);
+    expect(out.stdout).toContain("cannot read rules file");
+  });
+
+  it("fails open when the policy source itself is invalid", () => {
+    const out = runCli(["on", "prompt"], JSON.stringify({ prompt: "hello", cwd: "/repo" }), {
+      policyLoader: () => ({ rules: [], errors: ["invalid source"], sources: ["project"] }),
+    });
+    expect(out.exitCode).toBe(0);
+    expect(JSON.parse(out.stdout)).toEqual({});
+  });
+
+  it("starts the real CLI entry point and writes a safe JSON response", () => {
+    const cwd = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+    const result = spawnSync(process.execPath, ["--import", "tsx", "src/cli/harriet.ts", "--help"], {
+      cwd,
+      encoding: "utf8",
+      input: "",
+    });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({});
+    expect(result.stderr).toBe("");
   });
 });

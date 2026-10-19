@@ -7,6 +7,7 @@ const DEFAULT_MAX_CONTINUATIONS = 1;
 export const DEFAULT_NUDGE_BUDGET = 500;
 
 export interface TurnEvent {
+  event?: "prompt" | "stop";
   prompt: string;
   host: HostId;
   session: string;
@@ -60,10 +61,20 @@ function baseRow(ts: string, event: TurnEvent, band: Band, extra: { action: stri
   return row;
 }
 
+function actionTextBytes(action: Action): number {
+  // Adapters send text when present and otherwise send the text reference.
+  return new TextEncoder().encode(action.text ?? action.textRef ?? "").byteLength;
+}
+
 export function runTurn(event: TurnEvent, deps: RunTurnDeps = {}): TurnOutcome {
   const rules = resolveRules(deps);
   const { band, facts } = classifyOpen(event.prompt, event.facts ?? {});
-  const actions = evaluate(band, facts, rules, { sessionId: event.session, turnId: event.turnId, emitted: deps.emitted });
+  const actions = evaluate(band, facts, rules, {
+    sessionId: event.session,
+    turnId: event.turnId,
+    event: event.event ?? "prompt",
+    emitted: deps.emitted,
+  });
 
   const max = deps.budgets?.maxContinuations ?? DEFAULT_MAX_CONTINUATIONS;
   const existing = event.stopContinuations ?? 0;
@@ -85,7 +96,7 @@ export function runTurn(event: TurnEvent, deps: RunTurnDeps = {}): TurnOutcome {
       kept++;
     }
     if (a.kind === "inject_nudge" || a.kind === "inject_context") {
-      const bytes = (a.text?.length ?? 0) + (a.textRef?.length ?? 0);
+      const bytes = actionTextBytes(a);
       if (spend + bytes > nudgeBudget) continue;
       spend += bytes;
     }
@@ -102,7 +113,7 @@ export function runTurn(event: TurnEvent, deps: RunTurnDeps = {}): TurnOutcome {
     : observedActions.map((a) => baseRow(ts, event, finalBand, {
         action: a.kind,
         rule_id: a.ruleId,
-        bytes_injected: a.text?.length ?? 0,
+        bytes_injected: actionTextBytes(a),
       }));
 
   if (deps.ledger) {

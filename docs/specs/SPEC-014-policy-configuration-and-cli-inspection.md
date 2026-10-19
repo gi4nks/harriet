@@ -34,6 +34,9 @@ ledger actions.
    actions. `harriet log` prints up to 15 latest non-pass ledger entries for
    today. `harriet lint` validates the effective policy; an explicit file path
    validates that file.
+8. Prompt action rules default to session deduplication. A rule can set
+   `then.dedupe_scope: none` to emit on every matching prompt event; this is used
+   by the built-in spec preflight reminder.
 
 The supported facts, conditions, action kinds, host event matchers, and
 host-specific action semantics remain code-defined. This change makes existing
@@ -63,6 +66,9 @@ policy vocabulary configurable; it does not add a new rule language.
 - **G9 — Restore a disabled built-in:** Given a global disabled-only entry and a
   project definition with the same ID plus `enabled: true`, `when`, and `then`,
   when layers resolve, then the project definition is active.
+- **G10 — Repeat a per-event policy reminder:** Given a rule with
+  `dedupe_scope: none`, when it matches multiple prompt events in one session,
+  then Harriet emits the action for every event.
 
 ## Verification
 

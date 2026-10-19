@@ -1,10 +1,14 @@
 import { describe, it, expect } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   appendRow,
   readRows,
   ledgerFilePath,
   computeOutcome,
   getOutcomeClosure,
+  defaultLedgerIo,
   type LedgerIo,
   type LedgerRecord,
 } from "./ledger.js";
@@ -68,6 +72,17 @@ describe("ledger.ledgerFilePath", () => {
 });
 
 describe("ledger.appendRow / readRows", () => {
+  it("round-trips JSONL using the real filesystem adapter under a disposable temp directory", () => {
+    const root = mkdtempSync(join(tmpdir(), "harriet-ledger-"));
+    try {
+      const path = join(root, "ledger.jsonl");
+      appendRow(defaultLedgerIo, path, row());
+      expect(readRows(defaultLedgerIo, path)).toEqual([row()]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("creates the directory and writes one JSONL row", () => {
     const { io, dirs, files } = makeIo();
     const p = "/tmp/x/2026-09-17.jsonl";
@@ -168,5 +183,31 @@ describe("ledger.getOutcomeClosure", () => {
       ].join("\n")
     );
     expect(getOutcomeClosure(io, p, { session: "s1", nextFacts: tfacts(), now })).toEqual([]);
+  });
+
+  it("deduplicates pending stop obligations and ignores unresolved classifications", () => {
+    const { io, files } = makeIo();
+    const p = "/l.jsonl";
+    files.set(p, [
+      JSON.stringify(row({ rule_id: "spec-sync" })),
+      JSON.stringify(row({ rule_id: "spec-sync" })),
+      JSON.stringify(row({ rule_id: "unclassified" })),
+      JSON.stringify(row({ rule_id: undefined })),
+    ].join("\n"));
+    const out = getOutcomeClosure(io, p, {
+      session: "s1",
+      nextFacts: tfacts(),
+      now,
+      classify: (record) => record.rule_id === "unclassified" ? null : "noise",
+    });
+    expect(out).toHaveLength(1);
+    expect(out[0]?.rule_id).toBe("spec-sync");
+  });
+
+  it("truncates open-state context to its configured bound", async () => {
+    const { compileOpenState } = await import("./ledger.js");
+    const summary = compileOpenState([row()], { session: "s1", limit: 10 });
+    expect(summary.length).toBeLessThanOrEqual(11);
+    expect(summary.endsWith("…")).toBe(true);
   });
 });

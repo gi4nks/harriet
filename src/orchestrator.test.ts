@@ -577,6 +577,21 @@ describe("Orchestrator", () => {
     expect(phases).toContain("DONE");
   });
 
+  it("records provider-reported token usage and leaves unavailable usage absent", async () => {
+    const o = makeOrchestrator([
+      async () => ({ type: "reply", usage: { inputTokens: 42, outputTokens: 9 } }),
+    ], { budgets: { modelTurnsRemaining: 1 } });
+    await o.runTurn({ destination: "LAX" });
+    const proposalTrace = o["traces"].getAll().find((trace) => trace.phase === "LLM_PROPOSAL");
+    expect(proposalTrace?.model).toMatchObject({ inputTokens: 42, outputTokens: 9 });
+
+    const withoutUsage = makeOrchestrator([async () => ({ type: "reply" })], { budgets: { modelTurnsRemaining: 1 } });
+    await withoutUsage.runTurn({ destination: "LAX" });
+    const unknownUsage = withoutUsage["traces"].getAll().find((trace) => trace.phase === "LLM_PROPOSAL");
+    expect(unknownUsage?.model).not.toHaveProperty("inputTokens");
+    expect(unknownUsage?.model).not.toHaveProperty("outputTokens");
+  });
+
   it("invokes the onTurn callback after each progress evaluation", async () => {
     const turns: Array<{ status: string; score: number }> = [];
     let plans = 0;

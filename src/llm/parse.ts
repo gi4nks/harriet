@@ -1,4 +1,4 @@
-import type { LlmProposal } from "../orchestrator.js";
+import type { LlmProposal } from "./proposal.js";
 import type { GoalSpec } from "../dsl/goal-spec.js";
 
 /**

@@ -54,9 +54,17 @@ export function createOmlxLlm(opts: OmlxOptions): LlmInterface {
       }
       const data = (await res.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
       };
       const content = data.choices?.[0]?.message?.content ?? "";
-      return parseProposal(content);
+      const proposal = parseProposal(content);
+      if (data.usage) {
+        proposal.usage = {
+          ...(typeof data.usage.prompt_tokens === "number" ? { inputTokens: data.usage.prompt_tokens } : {}),
+          ...(typeof data.usage.completion_tokens === "number" ? { outputTokens: data.usage.completion_tokens } : {}),
+        };
+      }
+      return proposal;
       } finally {
         clearTimeout(timer);
         options?.signal?.removeEventListener("abort", onAbort);

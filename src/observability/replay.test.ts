@@ -25,6 +25,17 @@ describe("summarizeTraces", () => {
     expect(s.modelTurns).toBe(1);
     expect(s.escalations).toBe(1);
   });
+
+  it("summarizes successful tool calls, recoveries, and validation outcomes only", () => {
+    const s = summarizeTraces([
+      { executionId: "e1", phase: "TOOL", timestamp: "t0", tool: { status: "ok", latencyMs: 1 } },
+      { executionId: "e1", phase: "TOOL", timestamp: "t1", tool: { status: "failed", latencyMs: 2 } },
+      { executionId: "e1", phase: "RECOVERY", timestamp: "t2", recovery: { level: 1, reason: "retry" } },
+      { executionId: "e1", phase: "VALIDATION", timestamp: "t3", validation: { status: "ok", violations: [] } },
+      { executionId: "e1", phase: "VALIDATION", timestamp: "t4", validation: { status: "failed", violations: [] } },
+    ]);
+    expect(s).toMatchObject({ toolCalls: 1, recoveries: 1, repairSuccess: 1 });
+  });
 });
 
 describe("replay", () => {

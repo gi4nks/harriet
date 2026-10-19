@@ -11,7 +11,8 @@ no LLM calls. Canonical project guide: `docs/handbook.md`; public overview:
 ## Stack and Commands
 
 - TypeScript ESM (`"type": "module"`, strict `tsconfig`), **zero runtime dependencies**.
-- `make test` (Vitest), `make typecheck` (`tsc --noEmit`), `make build` (`tsc` → `dist/`).
+- `make test` (Vitest), `make coverage` (Vitest V8 line/branch/function report),
+  `make typecheck` (`tsc --noEmit`), `make build` (`tsc` → `dist/`).
 - Demos: `make demo` (flight booking), `make demo-linkedin`, `make demo-greenhouse`,
   `make demo-omlx` (requires oMLX at `localhost:11434/v1` with `OMLX_API_KEY`).
 
@@ -45,9 +46,13 @@ no LLM calls. Canonical project guide: `docs/handbook.md`; public overview:
 
 ## Testing
 
-- 324 Vitest tests across 32 files (`npm test`, verified 2026-10-19). Orchestrator tests
-  use scripted `LlmProposal[]`; LLM tests mock `fetch`.
-- Add a test for every new policy path. `npx tsc --noEmit` is clean.
+- Test counts and coverage are measured in CI on Node.js 22; local coverage command is `make coverage`.
+  Orchestrator tests use scripted `LlmProposal[]`; LLM tests mock `fetch`.
+- Coverage excludes only the export barrel and three type-only declaration modules;
+  the exclusions are documented in `vitest.config.ts`.
+- CI gates: 90% statements, 90% lines, 90% functions, and 85% branches.
+- Add a test for every new policy path. Coverage is reported but no percentage gate
+  is enforced until a stable baseline has been reviewed.
 
 ## Status (2026-08-08)
 
@@ -77,6 +82,9 @@ no LLM calls. Canonical project guide: `docs/handbook.md`; public overview:
   `Spec impact: none` in the change summary instead of creating a needless spec.
 - This is a required contributor/agent workflow, not an automated CI gate. Do not claim
   the check passed unless the relevant spec was actually reviewed.
+- The built-in `spec-preflight` prompt rule reinforces this workflow for recognized
+  `fix`/`implement`/`add` intents. It is a reminder only; it cannot verify which spec
+  was read or prevent a source edit by itself.
 - When behavior changes: update the relevant spec (status + GWT) and `SPEC-ISSUES` entries;
   when a fix lands, mark the issue fixed with the date.
 
@@ -107,3 +115,6 @@ no LLM calls. Canonical project guide: `docs/handbook.md`; public overview:
 | 2026-10-19 | Policy customization and inspection: disable rules by ID, layer project policy for Codex/Pi/OpenCode, and add `harriet rules` / `harriet log` (TypeScript, Vitest; `src/core/policy.ts`, `src/core/rule-source.ts`, `src/config/`, adapters, CLI, docs). |
 | 2026-10-19 | Consolidated operator, architecture, and embedded-engine guidance into `docs/handbook.md`; added missing host-policy, ledger/cache, and Pi/OpenCode adapter contracts (Markdown; `README.md`, `docs/handbook.md`, `docs/specs/SPEC-015` through `SPEC-017`). |
 | 2026-10-19 | Added a mandatory pre-implementation spec impact check for feature work and bug fixes, with a no-contract-change path for internal-only edits (Markdown; `AGENTS.md`, `docs/handbook.md`). |
+| 2026-10-19 | Added a per-request `spec-preflight` policy reminder and Italian intent detection; corrected orchestrator/oMLX deadline specs to match implementation (TypeScript, Vitest, Markdown; `src/core/{defaults,policy,triage}.ts`, `docs/specs/SPEC-008`, `SPEC-012`, `SPEC-015`). |
+| 2026-10-19 | Closed remaining tracked findings: UTF-8 policy budgets, provider-reported token tracing, and proposal type ownership; added coverage reporting and CI quality gates; licensed under MIT (TypeScript, Vitest, GitHub Actions, Markdown; `src/llm/`, `src/core/orchestrator.ts`, `docs/specs/`, `.github/workflows/ci.yml`, `LICENSE`). |
+| 2026-10-19 | Added stable SemVer release tooling: Conventional Commit bump selection, synchronized package versions, changelog promotion, annotated local tags, preview/apply/bootstrap commands, and tag validation in CI (TypeScript, Node.js, GitHub Actions; `src/release/`, `scripts/`, `CHANGELOG.md`, `docs/specs/SPEC-018*`). |

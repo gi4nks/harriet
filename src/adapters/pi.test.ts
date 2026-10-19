@@ -67,6 +67,13 @@ describe("pi adapter — input", () => {
   it("observe-only leaves a candidate prompt unchanged", () => {
     expect(harness({ observeOnly: true }).handlers.input({ text: "sistemalo" })).toEqual({ action: "continue" });
   });
+
+  it("defaults a missing input string and forwards the host session ID to fact collection", () => {
+    const collected: Array<{ prompt: string; sessionID?: string }> = [];
+    const h = harness({ sessionId: () => "session-1", collect: (info) => { collected.push(info); return {}; } });
+    expect(h.handlers.input({})).toEqual({ action: "continue" });
+    expect(collected).toEqual([{ prompt: "", sessionID: "session-1" }]);
+  });
 });
 
 describe("pi adapter — before_agent_start", () => {
@@ -75,6 +82,10 @@ describe("pi adapter — before_agent_start", () => {
     const r = handlers.before_agent_start({ prompt: "analyze rate limiting" });
     expect(r.message.customType).toBe("vh");
     expect(r.message.content).toContain("SPEC-005");
+  });
+
+  it("returns no message for a prompt that produces no policy action", () => {
+    expect(harness().handlers.before_agent_start({ prompt: "ciao" })).toBeUndefined();
   });
 });
 
@@ -94,6 +105,10 @@ describe("pi adapter — tool_call", () => {
   });
   it("passes a harmless call", () => {
     expect(harness().handlers.tool_call({ tool: "Bash", input: { command: "ls" } })).toBeUndefined();
+  });
+
+  it("does not rewrite when the host omitted the mutable input object", () => {
+    expect(harness().handlers.tool_call({ tool: "Bash" })).toBeUndefined();
   });
 
   it("loads project policy from the active working directory", () => {
@@ -132,11 +147,21 @@ describe("pi adapter — agent_settled (kickback)", () => {
     h.handlers.agent_settled({}, { isIdle: () => false });
     expect(h.sent).toHaveLength(0);
   });
+
+  it("evaluates settled obligations when the host omits its idle callback", () => {
+    const h = harness({ collect: () => gateFacts });
+    h.handlers.agent_settled({});
+    expect(h.sent).toHaveLength(1);
+  });
 });
 
 describe("pi adapter — session_before_compact", () => {
   it("returns a core-authored summary", () => {
     const { handlers } = harness({ coreSummary: () => "open obligations snapshot" });
     expect(handlers.session_before_compact({})).toEqual({ compaction: "open obligations snapshot" });
+  });
+
+  it("returns an empty compaction result when no summary provider is configured", () => {
+    expect(harness().handlers.session_before_compact({})).toEqual({ compaction: undefined });
   });
 });
