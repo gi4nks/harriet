@@ -9,7 +9,7 @@
 # SPEC-XXX: <Feature Name>
 
 - **ID**: SPEC-XXX
-- **Cluster**: Core | DSL | Progress | Recovery | Escalation | Tools | Orchestrator | LLM | Context | Observability | Adapters
+- **Cluster**: Core | DSL | Progress | Recovery | Escalation | Tools | Orchestrator | LLM | Context | Observability | Host Policy | Persistence | Adapters
 - **Status**: Draft | In Review | Accepted | Implemented
 - **Date**: 2026-08-08
 - **Source**: reverse-engineered from code (files listed in §8)

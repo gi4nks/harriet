@@ -1,8 +1,13 @@
-# SPEC-ISSUES — harness cross-cutting findings
+# SPEC-ISSUES — Harriet cross-cutting findings
 
 Discrepancies, dead code, and open questions found while reverse-engineering
 the harness baseline (2026-08-08). Each entry cites `path:line` evidence.
 Status: Open → assigned SPEC / fixed.
+
+The host policy pipeline, session persistence, and Pi/OpenCode adapter
+contracts were previously implemented but had no owning feature specs. Those
+coverage gaps are now documented in SPEC-015, SPEC-016, and SPEC-017; this is
+specification coverage, not a claim that the underlying code changed.
 
 ## Orchestrator
 
@@ -89,6 +94,16 @@ Status: Open → assigned SPEC / fixed.
   and `harriet log` to show the latest non-pass rows
   (`src/cli/harriet.ts`).
 
+## Host policy accounting
+
+- **ISSUE-016 — Nudge budget is counted as string length, not bytes** — Open:
+  `DEFAULT_NUDGE_BUDGET` and the `nudgeBytes` option are described as byte
+  limits, but `runTurn` adds JavaScript string `.length` values. UTF-8 text
+  containing non-ASCII characters can therefore exceed the intended byte
+  limit while remaining under the recorded count (`src/core/orchestrator.ts:7-8,87-90`).
+  The user-visible impact and whether to change the public option name or
+  counting semantics should be decided before implementation.
+
 ## Issue-to-spec map
 
 | Issue | Spec (fix target) | Status |
@@ -108,3 +123,4 @@ Status: Open → assigned SPEC / fixed.
 | 013 | SPEC-014 | ✅ Fixed 2026-10-19 |
 | 014 | SPEC-014 | ✅ Fixed 2026-10-19 |
 | 015 | SPEC-014 | ✅ Fixed 2026-10-19 |
+| 016 | SPEC-015 | Open — budget units |

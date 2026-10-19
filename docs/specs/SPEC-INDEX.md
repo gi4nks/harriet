@@ -1,13 +1,17 @@
-# SPEC INDEX — harness
+# Harriet Behavior Specifications
 
-Spec-driven baseline for the **harness** project (deterministic execution control
-plane). Reverse-engineered from code on 2026-08-08 with `path:line` evidence.
-Principle: **The model may propose. The harness decides.**
+Implementation-linked behavior contracts for Harriet's embedded agent engine
+and host policy adapters. Each spec describes verified behavior, cites source
+evidence, and defines regression-oriented Given/When/Then criteria. Read the
+[Harriet Handbook](../handbook.md) for user and developer guidance.
 
-Cluster map: Core (state/events) · DSL (GoalSpec) · Progress (P_t) · Recovery
-(budgets/controller) · Escalation (intents) · Tools (metadata/validation) ·
-Orchestrator (runTurn loop) · LLM (proposal parsing) · Context (compilation) ·
-Observability (trace/replay) · Adapters (oMLX).
+The model may propose. Harriet's deterministic policy and execution paths make
+the decisions within their documented boundaries.
+
+Cluster map: Embedded Engine (state/events, DSL, progress, recovery,
+escalation, tools, orchestration, LLM, context, observability) · Host Policy
+(facts, triage, rule evaluation, budgets) · Persistence (ledger/cache) · Host
+Adapters (Codex, Pi, OpenCode) · Configuration and CLI.
 
 ## Registry
 
@@ -27,8 +31,11 @@ Observability (trace/replay) · Adapters (oMLX).
 | SPEC-012 | oMLX adapter | Adapters | **Implemented (baseline)** — zero-dep OpenAI-compatible client (localhost:11434/v1) | omlx.test |
 | SPEC-013 | Codex hook protocol | Adapters | **Implemented** — serialize only event-supported fields; restore post-compaction state via `SessionStart(source=compact)` | codex.test |
 | SPEC-014 | Policy configuration and CLI inspection | Policy / Adapters / CLI | **Implemented** — `enabled: false`, global/project rule layers, `harriet rules` and `harriet log` | rule-source, config/rules, cli, Pi/OpenCode adapter tests |
+| SPEC-015 | Host policy pipeline | Host Policy | **Implemented** — facts, triage, rules/actions, budgets, observe-only | facts, triage, policy, defaults, core/orchestrator tests |
+| SPEC-016 | Session ledger and facts cache | Persistence / Host Policy | **Implemented** — date-sharded JSONL, open-state summaries, cache fallback | ledger, facts-cache, facts tests |
+| SPEC-017 | Pi and OpenCode adapter contracts | Adapters | **Implemented** — prompt/tool/session event mappings and host-specific responses | pi.test, opencode.test |
 
 ## Cross-cutting findings (SPEC-ISSUES.md)
 
-See SPEC-ISSUES.md for code-vs-doc discrepancies and open questions collected
-while reverse-engineering the baseline.
+See SPEC-ISSUES.md for historical and current code/spec discrepancies, known
+limitations, and open engineering questions.

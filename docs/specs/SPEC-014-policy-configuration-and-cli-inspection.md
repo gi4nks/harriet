@@ -24,10 +24,13 @@ ledger actions.
    global rules.
 4. A rule with `enabled: false` is removed from the effective policy. A
    disabled-only override may contain only `id` and `enabled`.
-5. Codex, Pi, and OpenCode use the same resolver. Pi/OpenCode integrations can
+5. A project rule can restore a globally disabled built-in by supplying the
+   same ID, `enabled: true`, and its complete `when`/`then` definition. The
+   disabled-only form is not a re-enable marker.
+6. Codex, Pi, and OpenCode use the same resolver. Pi/OpenCode integrations can
    provide an explicit project `cwd`; otherwise the host process working
    directory is used.
-6. `harriet rules` prints policy source paths and active rule conditions and
+7. `harriet rules` prints policy source paths and active rule conditions and
    actions. `harriet log` prints up to 15 latest non-pass ledger entries for
    today. `harriet lint` validates the effective policy; an explicit file path
    validates that file.
@@ -57,6 +60,9 @@ policy vocabulary configurable; it does not add a new rule language.
   `harriet log` runs, then it displays only the latest 15 non-pass entries.
 - **G8 — Safe configuration errors:** Given invalid YAML, `harriet lint`
   reports an error and returns a failing exit code.
+- **G9 — Restore a disabled built-in:** Given a global disabled-only entry and a
+  project definition with the same ID plus `enabled: true`, `when`, and `then`,
+  when layers resolve, then the project definition is active.
 
 ## Verification
 
@@ -66,3 +72,6 @@ policy vocabulary configurable; it does not add a new rule language.
 - `src/adapters/pi.test.ts`
 - `src/adapters/opencode.test.ts`
 - Full project checks: `npm test`, `npm run typecheck`, `make build`.
+
+For host action semantics, see SPEC-015 and SPEC-017. For ledger behavior, see
+SPEC-016. Operator instructions are consolidated in `docs/handbook.md`.

@@ -5,8 +5,8 @@
 Deterministic execution and policy layer for LLM agents.
 Principle: **The model may propose. Harriet decides.** State, validation,
 progress, budgets, and recovery live outside the model: deterministic paths make
-no LLM calls. Documentation: `docs/architecture.md`, `docs/tutorial.md`, and
-`docs/harriet-manual.md`.
+no LLM calls. Canonical project guide: `docs/handbook.md`; public overview:
+`README.md`. Behavior contracts and acceptance criteria live in `docs/specs/`.
 
 ## Stack and Commands
 
@@ -61,11 +61,22 @@ no LLM calls. Documentation: `docs/architecture.md`, `docs/tutorial.md`, and
 
 - Baseline specs in `docs/specs/` — `SPEC-INDEX.md` (registry + cluster map),
   `SPEC-ISSUES.md` (cross-cutting discrepancies), `_TEMPLATE.md`.
-- **SPEC-001…012** = baseline reverse-engineered from code (the harness as it is
-  today; regression targets). Same format as Lens (`path:line` evidence, ≥3 GWT
-  per spec, §9 open questions — never invent behavior).
+- **SPEC-001…012** = embedded-engine baseline reverse-engineered from code;
+  **SPEC-013…017** = host adapters, policy, persistence, and integrations.
+  Specs use `path:line` evidence, ≥3 GWT criteria, and §9 open questions —
+  never invent behavior.
 - The harness is the ENGINE: Lens specs (`SPEC-101…107`) describe integration targets;
   Harriet specs describe the engine itself. No target specs belong here.
+- **Before any implementation or bug fix, perform a spec impact check before editing source:**
+  consult `docs/specs/SPEC-INDEX.md`, identify the owning spec for the affected behavior,
+  and compare the requested change with its current contract. Update that spec's status,
+  evidence, and Given/When/Then criteria when behavior or scope changes. If no spec owns
+  the behavior, add one using `_TEMPLATE.md`, assign the next ID in `SPEC-INDEX.md`, and
+  record any discovered discrepancy in `SPEC-ISSUES.md`. For changes with no observable
+  contract impact (for example, formatting or a purely internal refactor), record
+  `Spec impact: none` in the change summary instead of creating a needless spec.
+- This is a required contributor/agent workflow, not an automated CI gate. Do not claim
+  the check passed unless the relevant spec was actually reviewed.
 - When behavior changes: update the relevant spec (status + GWT) and `SPEC-ISSUES` entries;
   when a fix lands, mark the issue fixed with the date.
 
@@ -94,3 +105,5 @@ no LLM calls. Documentation: `docs/architecture.md`, `docs/tutorial.md`, and
 | 2026-10-18 | Renamed product, package and CLI to Harriet; updated adapters, storage and guides. |
 | 2026-10-18 | Prepared the public Gitea repository: complete project README, architecture aligned with real modules, local session data excluded. |
 | 2026-10-19 | Policy customization and inspection: disable rules by ID, layer project policy for Codex/Pi/OpenCode, and add `harriet rules` / `harriet log` (TypeScript, Vitest; `src/core/policy.ts`, `src/core/rule-source.ts`, `src/config/`, adapters, CLI, docs). |
+| 2026-10-19 | Consolidated operator, architecture, and embedded-engine guidance into `docs/handbook.md`; added missing host-policy, ledger/cache, and Pi/OpenCode adapter contracts (Markdown; `README.md`, `docs/handbook.md`, `docs/specs/SPEC-015` through `SPEC-017`). |
+| 2026-10-19 | Added a mandatory pre-implementation spec impact check for feature work and bug fixes, with a no-contract-change path for internal-only edits (Markdown; `AGENTS.md`, `docs/handbook.md`). |
