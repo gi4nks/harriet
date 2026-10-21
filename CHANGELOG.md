@@ -7,4 +7,5 @@ All notable changes to Harriet are documented here. This project follows
 ## [Unreleased]
 
 ### Added
+- Gitea Actions CI with the same quality gates and release-tag validation as GitHub Actions.
 - Semantic versioning release workflow based on Conventional Commits.
