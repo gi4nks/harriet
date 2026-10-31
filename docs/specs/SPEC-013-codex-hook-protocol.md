@@ -38,6 +38,7 @@ Serialize Harness decisions in the JSON shape accepted by the specific Codex hoo
 ## 5. Invariants & Business rules
 
 - Output must contain only fields supported by the event that emitted it.
+- `handleCodexEvent` invokes fact collection at most once per call and only on events that evaluate prompt, stop, or pre-tool policy (`prompt`, `stop`, `pre_bash`, `pre_edit`). Lifecycle and post-tool recording events (`session_start`, `post_compact`, `post_edit`, `post_bash`, `interrupt`) do not trigger fact collection.
 - The hook configuration must use `SessionStart` with matcher `compact` for post-compaction state reinjection.
 - The example configuration must not register an additional `PostCompact` context hook.
 
@@ -50,6 +51,7 @@ No UI. Codex receives the JSON response on hook stdout.
 - **G1**: Given a `SessionStart` context result, when serialized, then `hookSpecificOutput` identifies `SessionStart` and contains `additionalContext`.
 - **G2**: Given a `PostCompact` context result, when serialized, then output is `{}` and does not contain `hookSpecificOutput`.
 - **G3**: Given a Stop context result, when serialized, then output uses `decision: block` and `reason`.
+- **G4**: Given a `pre_bash`, `post_bash`, or `session_start` event, when `handleCodexEvent` runs, then fact collection is invoked once for `pre_bash` and zero times for `post_bash` and `session_start`.
 
 ## 8. Key implementation map
 

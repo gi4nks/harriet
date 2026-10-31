@@ -1,5 +1,6 @@
 import { execSync as nodeExecSync } from "child_process";
 import { existsSync as nodeExistsSync, readFileSync as nodeReadFileSync } from "fs";
+import { join } from "path";
 import type { FactInput, LedgerRow } from "./triage.js";
 
 export interface Io {
@@ -22,6 +23,7 @@ export interface CollectorInput {
   specGlob?: string;
   replyText?: string;
   substantiveThreshold?: number;
+  includeGit?: boolean;
   cwd?: string;
   io?: Io;
 }
@@ -43,6 +45,16 @@ function isSrc(path: string): boolean {
 
 function matchesAnyGlob(path: string, patterns: string[]): boolean {
   return patterns.some((pattern) => matchGlob(path, pattern));
+}
+
+function specRootDir(specGlob: string): string {
+  const segments = specGlob.split("/").filter(Boolean);
+  const fixed: string[] = [];
+  for (const seg of segments) {
+    if (/[*?]/.test(seg)) break;
+    fixed.push(seg);
+  }
+  return fixed.length > 0 ? fixed.join("/") : "docs/specs";
 }
 
 export function parsePorcelainZ(out: string): PorcelainEntry[] {
@@ -129,12 +141,16 @@ function readHistory(io: Io, ledgerPath: string | undefined, sessionId: string |
 }
 
 function trailingSameFailures(history: LedgerRow[]): number {
-  const failures = history.filter((r) => r.event === "failure");
-  if (failures.length === 0) return 0;
-  const last = failures[failures.length - 1]!;
+  const outcomes = history.filter(
+    (r) => r.event === "failure" || r.event === "tool_result" || (r.event === "test_run" && r.outcome === "pass")
+  );
+  if (outcomes.length === 0) return 0;
+  const last = outcomes[outcomes.length - 1]!;
+  if (last.event !== "failure") return 0;
   let count = 0;
-  for (let i = failures.length - 1; i >= 0; i--) {
-    if (failures[i]!.signature === last.signature) count++;
+  for (let i = outcomes.length - 1; i >= 0; i--) {
+    const row = outcomes[i]!;
+    if (row.event === "failure" && row.signature === last.signature) count++;
     else break;
   }
   return count;
@@ -158,18 +174,23 @@ export function collectTurnFacts(input: CollectorInput): CollectedFacts {
   const threshold = input.substantiveThreshold ?? DEFAULT_THRESHOLD;
   const out: CollectedFacts = { sessionHistory: [] };
 
+  const hasSpecDir = input.cwd ? io.existsSync(join(input.cwd, specRootDir(specGlob))) : null;
+
   let entries: PorcelainEntry[] | null = null;
-  try {
-    entries = parsePorcelainZ(
-      String(io.execSync("git status --porcelain=v1 -z 2>/dev/null", { cwd: input.cwd, timeout: GIT_TIMEOUT_MS }))
-    );
-  } catch {
-    entries = null;
+  if (input.includeGit !== false) {
+    try {
+      entries = parsePorcelainZ(
+        String(io.execSync("git status --porcelain=v1 -z 2>/dev/null", { cwd: input.cwd, timeout: GIT_TIMEOUT_MS }))
+      );
+    } catch {
+      entries = null;
+    }
   }
 
   if (entries === null) {
     out.touchedPaths = null;
     out.diffSize = null;
+    out.specsPresent = hasSpecDir;
     out.specTouched = null;
     out.specUntouched = null;
     out.testsTouched = null;
@@ -189,6 +210,7 @@ export function collectTurnFacts(input: CollectorInput): CollectedFacts {
     }
     const paths = entries.map((e) => e.path);
     const specTouched = paths.some((p) => matchGlob(p, specGlob));
+    const specsPresent = specTouched ? true : hasSpecDir;
     const testsTouched = paths.some((p) => matchesAnyGlob(p, DEFAULT_TEST_GLOBS));
     const changeLogTouched = paths.some((p) => matchesAnyGlob(p, DEFAULT_CHANGELOG_GLOBS));
     const srcTouched = paths.some(isSrc);
@@ -196,13 +218,14 @@ export function collectTurnFacts(input: CollectorInput): CollectedFacts {
 
     out.touchedPaths = paths;
     out.diffSize = diffSize;
+    out.specsPresent = specsPresent;
     out.specTouched = specTouched;
-    out.specUntouched = !specTouched;
+    out.specUntouched = specsPresent === false ? false : !specTouched;
     out.testsTouched = testsTouched;
     out.testsUntouched = !testsTouched;
     out.changeLogTouched = changeLogTouched;
     out.changeLogUntouched = !changeLogTouched;
-    out.srcChangedWithoutSpec = srcTouched && !specTouched;
+    out.srcChangedWithoutSpec = specsPresent === false ? false : srcTouched && !specTouched;
     if (diffSize === null && !untrackedSrc) out.substantive = null;
     else out.substantive = untrackedSrc || (diffSize as number) >= threshold;
   }

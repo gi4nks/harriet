@@ -181,14 +181,14 @@ The defaults in `src/core/defaults.ts` currently include:
 
 | Rule | Purpose |
 |---|---|
-| `clarify-deictic` | Nudge on a short, unresolved deictic prompt. |
+| `clarify-deictic` | Nudge on a short, unresolved deictic prompt using workspace-neutral wording. |
 | `feature-report` | Request an HTML artifact for structured analysis/design requests. |
-| `spec-preflight` | On each recognized fix, implementation, or add request, remind the agent to inspect the spec index and relevant contract before source edits. This is a prompt reminder, not a verified block. |
-| `spec-sync` | Stop a substantive `src/**` change when `docs/specs/**` is untouched. |
+| `spec-preflight` | In repositories with `docs/specs`, remind the agent on each recognized fix, implementation, or add request to inspect the spec index and relevant contract before source edits. This is a prompt reminder, not a verified block. |
+| `spec-sync` | In repositories with `docs/specs`, stop a substantive `src/**` change when `docs/specs/**` is untouched. |
 | `tests-sync` | Nudge when substantive source edits have no recognized test-file change. |
 | `test-after-edits` | Nudge when recorded edit/write events remain since the last recognized successful test. |
 | `completion-verification` | Stop or nudge on a recognized completion claim with verification debt. |
-| `loop-break` | Deny a Bash call after three consecutive recorded failures with the same signature. |
+| `loop-break` | Deny a Bash call after three consecutive recorded failures with the same signature (reset by any intervening `tool_result` or passing `test_run`). |
 | `deny-secrets` | Deny configured destructive shell patterns such as `rm -rf`. |
 | `deny-env-read`, `deny-env-read-tool` | Deny selected shell or Read attempts to access environment secrets. |
 | `deny-git-destructive` | Deny selected destructive Git commands. |

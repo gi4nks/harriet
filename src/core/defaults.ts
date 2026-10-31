@@ -4,21 +4,21 @@ export const DEFAULT_RULES_SOURCE = `# harriet default policy — safety, verifi
 # UC-1 — deictic under-specified request → forced clarification
 - id: clarify-deictic
   when: { band: ambiguous, len_lt: 8, has_deictic: true }
-  then: { action: inject_nudge, text_ref: "templates/ask-one-question.md", text: "Ambiguous referent. Ask ONE targeted question (which of: README.md, src/llm/omlx.ts, use-cases/omlx-agent.ts) before editing. Do not assume." }
+  then: { action: inject_nudge, text_ref: "templates/ask-one-question.md", text: "Ambiguous referent. Ask ONE targeted question naming the concrete candidate files or symbols in this workspace before editing. Do not assume." }
 
 # UC-2 — structured feature analysis → HTML report artifact
 - id: feature-report
   when: { intent: "analyze|design", structured_output: true }
   then: { action: inject_nudge, text_ref: "templates/html-report.md", text: "Structured analysis requested. Produce a tractable HTML report in docs/ (tradeoffs + decision record). see templates/html-report.md" }
 
-# Before each recognized implementation request, inspect the matching behavior contract.
+# Before each recognized implementation request in a spec-enabled repo, inspect the matching behavior contract.
 - id: spec-preflight
-  when: { event: prompt, intent: "fix|implement|add" }
+  when: { event: prompt, intent: "fix|implement|add", specs_present: true }
   then: { action: inject_nudge, dedupe_scope: none, text: "Before editing source, inspect docs/specs/SPEC-INDEX.md and the relevant contract. Update that spec or create one if missing; for an internal-only change, record 'Spec impact: none'. Complete this check before source edits." }
 
 # UC-3 — substantive change → architecture/spec doc obligation
 - id: spec-sync
-  when: { touched: "src/**", substantive: true, spec_untouched: true }
+  when: { touched: "src/**", substantive: true, spec_untouched: true, specs_present: true }
   then: { action: stop_veto, reason: "Update the relevant specification and the AGENTS.md change log, then stop." }
 
 - id: tests-sync

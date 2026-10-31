@@ -117,6 +117,59 @@ describe("collectTurnFacts", () => {
     expect(facts.editsSinceTest).toBe(0);
   });
 
+  it("resets trailing failure streak when a successful tool_result or passing test_run intervenes", () => {
+    const ledger = [
+      JSON.stringify({ session: "s1", event: "failure", signature: "tool failed" }),
+      JSON.stringify({ session: "s1", event: "failure", signature: "tool failed" }),
+      JSON.stringify({ session: "s1", event: "tool_result", tool: "edit" }),
+      JSON.stringify({ session: "s1", event: "failure", signature: "tool failed" }),
+    ].join("\n");
+    const io = fakeIo({ existsSync: () => true, readFileSync: () => ledger });
+    const afterOneNewFailure = collectTurnFacts({ prompt: "x", io, ledgerPath: "/l.jsonl", sessionId: "s1" });
+    expect(afterOneNewFailure.sameFailureCount).toBe(1);
+
+    const clearedBySuccess = [
+      ledger,
+      JSON.stringify({ session: "s1", event: "tool_result", tool: "bash" }),
+    ].join("\n");
+    const ioCleared = fakeIo({ existsSync: () => true, readFileSync: () => clearedBySuccess });
+    expect(collectTurnFacts({ prompt: "x", io: ioCleared, ledgerPath: "/l.jsonl", sessionId: "s1" }).sameFailureCount).toBe(0);
+  });
+
+  it("skips git subprocesses when includeGit is false while preserving ledger and spec-dir facts", () => {
+    let gitCalls = 0;
+    const ledger = JSON.stringify({ session: "s1", event: "tool_result", tool: "edit" });
+    const io = fakeIo({
+      execSync: () => {
+        gitCalls++;
+        return "";
+      },
+      existsSync: (p) => p === "/l.jsonl" || p === "/repo/docs/specs",
+      readFileSync: () => ledger,
+    });
+    const facts = collectTurnFacts({ cwd: "/repo", includeGit: false, io, ledgerPath: "/l.jsonl", sessionId: "s1" });
+    expect(gitCalls).toBe(0);
+    expect(facts.touchedPaths).toBeNull();
+    expect(facts.specsPresent).toBe(true);
+    expect(facts.editsSinceTest).toBe(1);
+  });
+
+  it("clears specUntouched and srcChangedWithoutSpec when cwd has no docs/specs directory", () => {
+    const io = fakeIo({
+      execSync: (cmd) => {
+        if (cmd.includes("status")) return Buffer.from(" M src/a.ts\u0000");
+        if (cmd.includes("--cached")) return Buffer.from("");
+        return Buffer.from("30\t0\tsrc/a.ts\n");
+      },
+      existsSync: () => false,
+    });
+    const facts = collectTurnFacts({ cwd: "/repo-without-specs", io, substantiveThreshold: 10 });
+    expect(facts.specsPresent).toBe(false);
+    expect(facts.specUntouched).toBe(false);
+    expect(facts.srcChangedWithoutSpec).toBe(false);
+    expect(facts.substantive).toBe(true);
+  });
+
   it("counts edits since the last passing test", () => {
     const ledger = [
       JSON.stringify({ session: "s1", event: "test_run", outcome: "pass" }),

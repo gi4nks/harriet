@@ -90,9 +90,8 @@ dependent facts remain unknown instead of being treated as a match
   `runTurn` calls `classifyOpen` without a stage-two classifier
   (`src/core/triage.ts:170-187`, `src/core/orchestrator.ts:63-66`).
 - Observe-only records candidate actions but returns no enforceable actions.
-- `spec-preflight` matches recognized `fix`, `implement`, and `add` prompt intents and
-  injects a reminder before source edits. It is heuristic and does not verify
-  that the spec was read or selected correctly (`src/core/defaults.ts:14-17`).
+- `spec-preflight` matches recognized `fix`, `implement`, and `add` prompt intents when `specs_present` is `true` (for example, when `docs/specs` exists in the workspace) and injects a reminder before source edits. It is heuristic and does not verify that the spec was read or selected correctly (`src/core/defaults.ts:14-17`). Built-in `spec-sync` similarly requires `specs_present: true` so repositories without `docs/specs` are not blocked.
+- Built-in `clarify-deictic` nudge text uses workspace-neutral wording without repository-specific file paths (`src/core/defaults.ts:5-7`).
 - Host strength declarations do not guarantee that a host will honor a
   response. Adapters own that translation.
 
@@ -122,12 +121,18 @@ ledger records through the CLI commands specified in SPEC-014.
 - **G6 — Permission bypass behavior:** Given `permission_mode` equal to
   `bypassPermissions` and a matching `gate_deny`, when `evaluateTool` runs,
   then that deny action is filtered from the result.
-- **G7 — Spec preflight on every matching request:** Given a prompt classified
-  as `fix`, `implement`, or `add`, when it is evaluated, then `spec-preflight`
-  injects its review instruction even if the same session emitted it before.
+- **G7 — Spec preflight on every matching request in spec-enabled repos:** Given
+  `specsPresent: true` and a prompt classified as `fix`, `implement`, or `add`,
+  when it is evaluated, then `spec-preflight` injects its review instruction
+  even if the same session emitted it before; when `specsPresent` is `false` or
+  unknown, neither `spec-preflight` nor `spec-sync` matches.
 - **G8 — Italian implementation intent:** Given a prompt using a recognized
   Italian fix, implementation, or add verb, when it is classified, then it
-  maps to the corresponding intent and can trigger `spec-preflight`.
+  maps to the corresponding intent and can trigger `spec-preflight` when
+  `specsPresent` is `true`.
+- **G9 — Workspace-neutral deictic clarification:** Given a short deictic prompt
+  with no recent antecedent, when `clarify-deictic` matches, then its nudge text
+  asks one targeted question without hardcoded Harriet-only file paths.
 
 ## 8. Key Implementation Map
 

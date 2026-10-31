@@ -35,7 +35,7 @@ export interface AdapterDeps {
   rules?: Rule[];
   rulesSource?: string;
   now?: string;
-  collect?: (payload: CodexPayload) => FactInput;
+  collect?: (payload: CodexPayload, event?: CodexEvent) => FactInput;
   stopContinuations?: number;
   budgets?: { maxContinuations?: number };
   openState?: (session: string) => string | undefined;
@@ -105,10 +105,10 @@ function bestStdout(actions: Action[]): CodexStdout {
 
 export function handleCodexEvent(event: CodexEvent, payload: CodexPayload, deps: AdapterDeps): CodexStdout {
   const session = payload.session_id ?? "";
-  const facts = deps.collect?.(payload) ?? {};
-  const emitted = emittedFromHistory(facts.sessionHistory ?? []);
 
   if (event === "prompt") {
+    const facts = deps.collect?.(payload, event) ?? {};
+    const emitted = emittedFromHistory(facts.sessionHistory ?? []);
     const out = runTurn(
       { prompt: payload.prompt ?? "", host: "codex", session, turnId: turnId(payload), facts },
       { ...coreDeps(deps), emitted }
@@ -117,6 +117,8 @@ export function handleCodexEvent(event: CodexEvent, payload: CodexPayload, deps:
   }
 
   if (event === "stop") {
+    const facts = deps.collect?.(payload, event) ?? {};
+    const emitted = emittedFromHistory(facts.sessionHistory ?? []);
     const stopContinuations = deps.stopContinuations ?? (payload.stop_hook_active ? 1 : 0);
     const out = runTurn(
       { event: "stop", prompt: payload.last_assistant_message ?? "", host: "codex", session, turnId: turnId(payload), facts, stopContinuations },
@@ -128,7 +130,7 @@ export function handleCodexEvent(event: CodexEvent, payload: CodexPayload, deps:
   if (event === "pre_bash" || event === "pre_edit") {
     const tool = payload.tool_name ?? (event === "pre_edit" ? "Edit" : "Bash");
     const args = payload.tool_input ?? {};
-    const f = deps.collect?.(payload) ?? {};
+    const f = deps.collect?.(payload, event) ?? {};
     const toolEmitted = emittedFromHistory(f.sessionHistory ?? []);
     const out = runTool(
       { tool, args, host: "codex", session, turnId: turnId(payload), permission_mode: payload.permission_mode, sameFailureCount: f.sameFailureCount, editsSinceTest: f.editsSinceTest },

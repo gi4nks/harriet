@@ -22,6 +22,7 @@ export interface TurnFacts {
   deicticAntecedentInLast3: boolean | null;
   diffSize: number | null;
   touchedPaths: string[] | null;
+  specsPresent?: boolean | null;
   specTouched: boolean | null;
   specUntouched: boolean | null;
   testsTouched?: boolean | null;
@@ -95,6 +96,7 @@ const DEFAULTS: TurnFacts = {
   deicticAntecedentInLast3: null,
   diffSize: null,
   touchedPaths: null,
+  specsPresent: null,
   specTouched: null,
   specUntouched: null,
   testsTouched: null,

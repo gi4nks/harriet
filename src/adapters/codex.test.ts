@@ -92,6 +92,23 @@ describe("codex adapter — pre_tool (tool gating now live)", () => {
     const out = handleCodexEvent("pre_bash", { tool_name: "Bash", tool_input: { command: "rm -rf /" }, permission_mode: "bypassPermissions", session_id: "s", cwd: "/r" }, toolDeps());
     expect(out).toEqual<CodexStdout>({ kind: "pass" });
   });
+
+  it("collects facts at most once on policy events and zero times on lifecycle/post-tool events", () => {
+    const calls: string[] = [];
+    const deps = toolDeps({
+      collect: (_payload, event) => {
+        calls.push(event ?? "unknown");
+        return {};
+      },
+    });
+    handleCodexEvent("pre_bash", { tool_name: "Bash", tool_input: { command: "echo ok" }, session_id: "s", cwd: "/r" }, deps);
+    handleCodexEvent("post_bash", { tool_name: "Bash", tool_input: { command: "echo ok" }, success: true, session_id: "s", cwd: "/r" }, deps);
+    handleCodexEvent("post_edit", { tool_name: "Edit", success: true, session_id: "s", cwd: "/r" }, deps);
+    handleCodexEvent("session_start", { source: "startup", session_id: "s", cwd: "/r" }, deps);
+    handleCodexEvent("post_compact", { session_id: "s", cwd: "/r" }, deps);
+    handleCodexEvent("interrupt", { session_id: "s", cwd: "/r" }, deps);
+    expect(calls).toEqual(["pre_bash"]);
+  });
 });
 
 describe("codex adapter — session/compact", () => {

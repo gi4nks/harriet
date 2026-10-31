@@ -28,6 +28,7 @@ export interface RuleWhen {
   event?: "prompt" | "stop";
   touched?: string;
   substantive?: boolean;
+  specs_present?: boolean;
   spec_touched?: boolean;
   spec_untouched?: boolean;
   tests_touched?: boolean;
@@ -265,6 +266,7 @@ function matchWhen(when: RuleWhen, band: Band, facts: TurnFacts, event: "prompt"
     if (!facts.touchedPaths.some((p) => matchGlob(p, when.touched!))) return false;
   }
   if (when.substantive !== undefined && facts.substantive !== when.substantive) return false;
+  if (when.specs_present !== undefined && facts.specsPresent !== when.specs_present) return false;
   if (when.spec_touched !== undefined && facts.specTouched !== when.spec_touched) return false;
   if (when.spec_untouched !== undefined && facts.specUntouched !== when.spec_untouched) return false;
   if (when.tests_touched !== undefined && facts.testsTouched !== when.tests_touched) return false;

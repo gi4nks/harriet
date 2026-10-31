@@ -50,7 +50,13 @@ is a security boundary or an authoritative source of truth.
 
 `recordToolResult` writes a `tool_result` row for success and a `failure` row
 for failure. Successful recognized test commands may create a separate
-`test_run` row in the Codex adapter (see SPEC-013). `getOutcomeClosure`
+`test_run` row in the Codex adapter (see SPEC-013). `trailingSameFailures`
+counts consecutive trailing `failure` rows with the same signature and resets to
+`0` whenever a `tool_result` or passing `test_run` is recorded after an earlier
+failure. Tool-gate checks may call `collectTurnFacts` with `includeGit: false`
+to derive ledger counters without spawning Git subprocesses; Codex `stop` checks
+collect full Git and ledger facts and warm `/tmp/harriet/<session>/facts.json`
+for the subsequent prompt. `getOutcomeClosure`
 classifies selected unresolved `stop_veto` rows; the default classifier only
 resolves rules whose IDs contain `spec`. `compileOpenState` creates a bounded
 summary from matching session rows (`src/core/ledger.ts:72-170`).
@@ -106,6 +112,13 @@ The raw files may contain private session IDs and operational metadata.
 - **G7 — Bounded open-state text:** Given a summary longer than the configured
   limit, when `compileOpenState` runs, then it truncates the output and adds an
   ellipsis.
+- **G8 — Intervening success resets failure streak:** Given two identical
+  `failure` rows followed by a `tool_result` (or passing `test_run`) and one
+  later `failure` row with the same signature, when `collectTurnFacts` computes
+  `sameFailureCount`, then the count is `1` rather than `3`.
+- **G9 — Ledger-only collection skips Git:** Given `includeGit: false`, when
+  `collectTurnFacts` runs, then no Git command is executed and ledger counters
+  (`sameFailureCount`, `editsSinceTest`) are still computed.
 
 ## 8. Key Implementation Map
 

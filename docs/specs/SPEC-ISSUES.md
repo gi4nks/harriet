@@ -130,6 +130,9 @@ specification coverage, not a claim that the underlying code changed.
 | 015 | SPEC-014 | ✅ Fixed 2026-10-19 |
 | 016 | SPEC-015 | ✅ Fixed 2026-10-19: UTF-8 byte accounting |
 | 017 | SPEC-018 | ✅ Fixed 2026-10-19 |
+| 018 | SPEC-016 | ✅ Fixed 2026-10-30: `trailingSameFailures` resets on intervening tool/test success |
+| 019 | SPEC-013 / SPEC-016 | ✅ Fixed 2026-10-30: single fact collection per policy event; tool gates skip Git |
+| 020 | SPEC-015 | ✅ Fixed 2026-10-30: workspace-neutral `clarify-deictic` and `specs_present` guard |
 
 ## Release engineering
 
@@ -137,3 +140,29 @@ specification coverage, not a claim that the underlying code changed.
   package version, lockfile, changelog, and release tags had no documented
   SemVer workflow. Added SPEC-018, a Conventional Commit release helper with
   dry-run/apply/bootstrap modes, focused SemVer tests, and CI tag validation.
+
+## Host policy facts and defaults (2026-10-30)
+
+- **ISSUE-018 — `trailingSameFailures` ignored intervening successful tool runs** —
+  **Fixed 2026-10-30**: `src/core/facts.ts` filtered session history to
+  `event === "failure"` before counting trailing identical signatures, so
+  non-consecutive failures separated by successful `tool_result` or passing
+  `test_run` events accumulated across a session and could permanently trip
+  `loop-break` (`src/core/facts.ts`, `src/core/facts.test.ts`). Successful tool
+  and passing test outcomes now reset the trailing failure streak.
+- **ISSUE-019 — Redundant fact collection and Git subprocesses on Codex events** —
+  **Fixed 2026-10-30**: `handleCodexEvent` invoked `deps.collect` unconditionally
+  at entry and a second time on `pre_bash`/`pre_edit`, while `collectForEvent`
+  ran live Git status/diff commands on tool events even though `evaluateTool`
+  uses only ledger counters (`src/adapters/codex.ts`, `src/cli/harriet.ts`,
+  `src/core/facts.ts`). Fact collection now runs at most once and only on
+  policy-evaluating events (`prompt`, `stop`, `pre_bash`, `pre_edit`); tool gates
+  pass `includeGit: false`, and `stop` warms the session facts cache.
+- **ISSUE-020 — Harriet-specific paths and spec rules leaked into unrelated repos** —
+  **Fixed 2026-10-30**: `clarify-deictic` named Harriet-only files
+  (`src/llm/omlx.ts`, `use-cases/omlx-agent.ts`) in its built-in nudge text, and
+  `spec-preflight` / `spec-sync` fired even in repositories without a
+  `docs/specs` directory (`src/core/defaults.ts`, `src/core/facts.ts`,
+  `src/core/policy.ts`, `src/core/triage.ts`). Replaced the hardcoded filenames
+  with workspace-neutral wording and gated built-in spec rules on
+  `specs_present: true`.

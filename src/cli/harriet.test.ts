@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
-import { runCli } from "./harriet.js";
+import { runCli, collectForEvent } from "./harriet.js";
 
 const RULES = `- id: deny
   when: { tool: "Bash", arg_match: "rm\\s+-rf" }
@@ -57,6 +57,40 @@ describe("harriet CLI (codex shim)", () => {
     const res = runCli(["--help"], "", deps);
     expect(res.exitCode).toBe(0);
     expect(JSON.parse(res.stdout)).toEqual({});
+  });
+
+  it("collectForEvent skips git on pre_bash and warms cache on stop", () => {
+    let gitCalls = 0;
+    let cached: string | null = null;
+    const io = {
+      execSync: (cmd: string) => {
+        gitCalls++;
+        return cmd.includes("status") ? " M src/a.ts\u0000" : "5\t0\tsrc/a.ts\n";
+      },
+      existsSync: (p: string) => p === "/tmp/ledger.jsonl" || p === "/repo/docs/specs",
+      readFileSync: () => JSON.stringify({ session: "s", event: "tool_result", tool: "edit" }),
+    };
+    const cacheIo = {
+      existsSync: () => cached !== null,
+      mkdirSync: () => undefined,
+      readFileSync: () => cached ?? "",
+      writeFileSync: (_p: string, data: string) => { cached = data; },
+    };
+    const opts = { io, cacheIo, ledgerPath: "/tmp/ledger.jsonl", cacheRoot: "/tmp/cache" };
+
+    const pre = collectForEvent({ session_id: "s", cwd: "/repo", tool_name: "Bash", tool_input: { command: "ls" } }, "pre_bash", opts);
+    expect(gitCalls).toBe(0);
+    expect(pre.editsSinceTest).toBe(1);
+    expect(cached).toBeNull();
+
+    const stop = collectForEvent({ session_id: "s", cwd: "/repo", last_assistant_message: "done" }, "stop", opts);
+    expect(gitCalls).toBe(3);
+    expect(stop.specsPresent).toBe(true);
+    expect(cached).not.toBeNull();
+
+    const prompt = collectForEvent({ session_id: "s", cwd: "/repo", prompt: "fix parser" }, "prompt", opts);
+    expect(gitCalls).toBe(3); // served from warm cache without extra git calls
+    expect(prompt.specsPresent).toBe(true);
   });
 });
 

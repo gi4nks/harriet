@@ -6,8 +6,8 @@ import { pathToFileURL } from "url";
 import { homedir } from "os";
 import { handleCodexEvent, serializeCodex, type CodexEvent, type CodexPayload } from "../adapters/codex.js";
 import { loadRuleConfig, type LoadedRuleConfig } from "../config/rules.js";
-import { collectTurnFacts } from "../core/facts.js";
-import { collectCachedFacts, warmFactsCache, cachePath } from "../core/facts-cache.js";
+import { collectTurnFacts, type Io } from "../core/facts.js";
+import { collectCachedFacts, warmFactsCache, cachePath, type CacheIo } from "../core/facts-cache.js";
 import { lintRules, lintRulesText } from "../core/lint.js";
 import { compileOpenState, defaultLedgerIo, ledgerFilePath, readRows, type LedgerRecord } from "../core/ledger.js";
 import type { FactInput } from "../core/triage.js";
@@ -18,7 +18,7 @@ export interface CliDeps {
   rulesText?: string;
   rulesLoader?: () => string;
   policyLoader?: (cwd?: string) => LoadedRuleConfig;
-  collect?: (payload: CodexPayload) => FactInput;
+  collect?: (payload: CodexPayload, event?: CodexEvent) => FactInput;
   now?: string;
   ledger?: { io: LedgerIo; path: string; now?: string };
   ledgerRows?: () => LedgerRecord[];
@@ -29,13 +29,6 @@ function scratchPath(_sessionId: string | undefined): string {
   // The ledger is date-sharded; session IDs remain a field used for isolation.
   return ledgerFilePath(join(homedir(), ".harriet", "ledger"));
 }
-
-const defaultCollect = (payload: CodexPayload): FactInput =>
-  collectTurnFacts({
-    cwd: payload.cwd,
-    sessionId: payload.session_id,
-    ledgerPath: scratchPath(payload.session_id),
-  });
 
 export function runCli(argv: string[], stdinText: string, deps: CliDeps): { stdout: string; exitCode: number } {
   const pass = { stdout: "{}", exitCode: 0 };
@@ -73,19 +66,35 @@ export function runCli(argv: string[], stdinText: string, deps: CliDeps): { stdo
   }
 }
 
-function collectForEvent(payload: CodexPayload): FactInput {
+export interface CollectEventOptions {
+  io?: Io;
+  cacheIo?: CacheIo;
+  ledgerPath?: string;
+  cacheRoot?: string;
+}
+
+export function collectForEvent(payload: CodexPayload, event?: CodexEvent, opts: CollectEventOptions = {}): FactInput {
   const session = payload.session_id ?? "default";
-  const origin = { cwd: payload.cwd, sessionId: payload.session_id, ledgerPath: scratchPath(payload.session_id) };
-  const isToolGate = payload.tool_name !== undefined || payload.tool_input !== undefined;
+  const origin = {
+    cwd: payload.cwd,
+    sessionId: payload.session_id,
+    ledgerPath: opts.ledgerPath ?? scratchPath(payload.session_id),
+    io: opts.io,
+  };
+  const cPath = cachePath(session, opts.cacheRoot);
+  const isToolGate =
+    event === "pre_bash"
+    || event === "pre_edit"
+    || (event === undefined && (payload.tool_name !== undefined || payload.tool_input !== undefined));
   if (isToolGate) {
-    const live = collectTurnFacts(origin);
-    warmFactsCache({ facts: live, path: cachePath(session) });
+    return collectTurnFacts({ ...origin, includeGit: false });
+  }
+  if (event === "stop" || payload.last_assistant_message !== undefined) {
+    const live = collectTurnFacts({ ...origin, replyText: payload.last_assistant_message });
+    warmFactsCache({ facts: live, path: cPath, io: opts.cacheIo });
     return live;
   }
-  if (payload.last_assistant_message !== undefined) {
-    return collectTurnFacts({ ...origin, replyText: payload.last_assistant_message });
-  }
-  return collectCachedFacts({ ...origin, cachePath: cachePath(session) }).facts;
+  return collectCachedFacts({ ...origin, cachePath: cPath, cacheIo: opts.cacheIo }).facts;
 }
 
 function runLint(argv: string[], deps: CliDeps): { stdout: string; exitCode: number } {

@@ -54,6 +54,7 @@ describe("UC-1 — deictic under-specified request → forced clarification", ()
     expect(a!.kind).toBe("inject_nudge");
     expect(a!.textRef).toBe("templates/ask-one-question.md");
     expect(a!.text).toMatch(/Ask ONE targeted question/);
+    expect(a!.text).not.toMatch(/omlx\.ts|omlx-agent\.ts/);
     expect(a!.text!.length).toBeLessThanOrEqual(500);
     expect(a!.enforcement.codex).toBe("anchor-nudge");
   });
@@ -102,20 +103,27 @@ describe("UC-2 — structured feature analysis → HTML report artifact", () => 
 
 describe("UC-2a — implementation prompt → spec preflight reminder", () => {
   it.each(["implementa un controllo sulle spec", "aggiungi un controllo", "correggi il bug nel parser"])(
-    "reminds before code changes for: %s",
+    "reminds before code changes in spec-enabled repos for: %s",
     (prompt) => {
-      const out = runTurn({ prompt, host: "codex", session: "s", turnId: 1 }, { rules });
+      const out = runTurn({ prompt, host: "codex", session: "s", turnId: 1, facts: { specsPresent: true } }, { rules });
       expect(out.actions.some((a) => a.ruleId === "spec-preflight")).toBe(true);
     }
   );
 
+  it("does not emit spec-preflight in repositories without docs/specs", () => {
+    const missing = runTurn({ prompt: "correggi il bug nel parser", host: "codex", session: "s", turnId: 1, facts: { specsPresent: false } }, { rules });
+    expect(missing.actions.some((a) => a.ruleId === "spec-preflight")).toBe(false);
+    const unknown = runTurn({ prompt: "correggi il bug nel parser", host: "codex", session: "s", turnId: 1 }, { rules });
+    expect(unknown.actions.some((a) => a.ruleId === "spec-preflight")).toBe(false);
+  });
+
   it("does not emit an implementation reminder for a review-only prompt", () => {
-    const out = runTurn({ prompt: "review the parser contract", host: "codex", session: "s", turnId: 1 }, { rules });
+    const out = runTurn({ prompt: "review the parser contract", host: "codex", session: "s", turnId: 1, facts: { specsPresent: true } }, { rules });
     expect(out.actions.some((a) => a.ruleId === "spec-preflight")).toBe(false);
   });
 
   it("does not emit a prompt preflight reminder during a Codex stop check", () => {
-    const out = runTurn({ event: "stop", prompt: "add caching", host: "codex", session: "s", turnId: 1 }, { rules });
+    const out = runTurn({ event: "stop", prompt: "add caching", host: "codex", session: "s", turnId: 1, facts: { specsPresent: true } }, { rules });
     expect(out.actions.some((a) => a.ruleId === "spec-preflight")).toBe(false);
   });
 });
@@ -124,8 +132,25 @@ describe("UC-3 — substantive src change → spec-sync stop veto", () => {
   const facts = baseFacts({
     touchedPaths: ["src/recovery/controller.ts"],
     substantive: true,
+    specsPresent: true,
     specUntouched: true,
     srcChangedWithoutSpec: true,
+  });
+
+  it("does not block repositories without docs/specs", () => {
+    const noSpecs = baseFacts({
+      touchedPaths: ["src/recovery/controller.ts"],
+      substantive: true,
+      specsPresent: false,
+      specUntouched: false,
+      srcChangedWithoutSpec: false,
+    });
+    const out = handleCodexEvent(
+      "stop",
+      { session_id: "s", last_assistant_message: "add caching", stop_hook_active: false },
+      { rules, collect: () => noSpecs as never, stopContinuations: 0, budgets: { maxContinuations: 1 } }
+    );
+    expect(out.kind).toBe("pass");
   });
 
   it("full flow on codex: runTurn stop path yields a block with the spec obligation reason", () => {

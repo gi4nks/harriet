@@ -6,13 +6,9 @@ Italian clitic like "sistemalo") with no antecedent in recent context.
 Ask **ONE** targeted, closed question to disambiguate before doing anything else.
 Do not assume which file or concern is meant.
 
-Candidates in this repo that commonly trip this rule:
-- `README.md`
-- `src/llm/omlx.ts`
-- `use-cases/omlx-agent.ts`
+Inspect the active workspace and name the concrete candidate files, modules, or
+symbols in your question, e.g.:
 
-The question must name the concrete candidates, e.g.:
-
-> "Which of README.md, src/llm/omlx.ts, or use-cases/omlx-agent.ts do you mean?"
+> "Which of `<file-a>`, `<file-b>`, or `<symbol>` do you mean?"
 
 Wait for the answer before proceeding.
