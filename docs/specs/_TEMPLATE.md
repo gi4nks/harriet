@@ -1,29 +1,28 @@
-# SPEC Template — use for every harness spec
+# SPEC Template — use for every Harriet behavior specification
 
 > Copy this file to `docs/specs/SPEC-XXX-<slug>.md` and fill in. Keep it in **English**.
-> Reverse-engineering rule: every claim must be traceable to code. When writing specs,
-> cite `path:line` evidence. If behavior is ambiguous in code, record it in
-> section 9 as an open question — never invent behavior.
+> Every claim must be traceable to code. Cite `path:line` evidence. If behavior is
+> ambiguous in code, record it in section 9 as an open question — never invent behavior.
 
 ```markdown
 # SPEC-XXX: <Feature Name>
 
 - **ID**: SPEC-XXX
-- **Cluster**: Core | DSL | Progress | Recovery | Escalation | Tools | Orchestrator | LLM | Context | Observability | Host Policy | Persistence | Adapters
+- **Cluster**: Config | Host Policy | Persistence | Runtime | Adapters | CLI | Release
 - **Status**: Draft | In Review | Accepted | Implemented
-- **Date**: 2026-08-08
-- **Source**: reverse-engineered from code (files listed in §8)
+- **Date**: 2026-11-21
+- **Source**: verified from code and tests (files listed in §8)
 
 ## 1. Purpose
-Why this feature exists, the problem it solves.
+Why this feature exists and the contract it defines.
 
 ## 2. Scope
 - **In scope**: …
 - **Out of scope**: …
-- **Entry points**: (Orchestrator deps, public API exports, demo use-cases)
+- **Entry points**: (public API exports, CLI subcommands, adapter entry points)
 
 ## 3. Data Model
-Entities and fields the feature reads/writes (ExecutionState slices, DSL shapes, events).
+Entities and fields the feature reads or writes.
 
 ## 4. Flows
 
@@ -31,14 +30,13 @@ Entities and fields the feature reads/writes (ExecutionState slices, DSL shapes,
 Numbered, concrete steps.
 
 ### 4.2 Edge cases & error handling
-Known branches, validation failures, provider errors, concurrency notes.
+Known branches, validation failures, and fail-open rules.
 
 ## 5. Invariants & Business rules
 - Rules that MUST never be violated.
 
-## 6. UI / UX surface
-No UI — this is a library. Surface = public API + observability events consumed by
-integrations (lens TUI/daemon).
+## 6. Operator / Host Surface
+CLI stdout/stderr/exit codes or host adapter return shapes.
 
 ## 7. Acceptance criteria (Given/When/Then)
 - **G1**: Given … When … Then …
@@ -50,17 +48,14 @@ integrations (lens TUI/daemon).
 |---|---|
 
 ## 9. Open questions / discrepancies
-- Any spec-vs-code mismatch, dead code, or undocumented behavior discovered.
+- Any spec-vs-code mismatch or deferred capability.
 
 ## 10. Related
-- Other SPEC ids, AGENTS.md invariants, tests that exercise this feature.
+- Other SPEC IDs, `AGENTS.md` invariants, and regression test files.
 ```
 
 ## Rules of the road
-1. Each MUST have ≥3 GWT acceptance criteria (they become vitest wiring later).
-2. IDs are assigned in SPEC-INDEX.md — do NOT create new IDs.
-3. One feature per file; files go to `docs/specs/SPEC-XXX-<slug>.md`.
-4. Do not modify code. Read-only probe + `write_file` for the spec only.
-5. Baseline specs (SPEC-001…) describe harness **as it is today** (regression
-   targets). Do not write target specs — harness is the engine, lens specs
-   (SPEC-101…107) already describe integration targets.
+1. Each spec MUST have at least 3 Given/When/Then acceptance criteria.
+2. Assign the next sequential ID in `SPEC-INDEX.md`.
+3. One feature per file under `docs/specs/SPEC-XXX-<slug>.md`.
+4. Keep specifications verified against actual code and regression tests.

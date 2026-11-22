@@ -1,8 +1,9 @@
+import { parseYaml } from "../config/yaml.js";
 import { matchGlob } from "./facts.js";
 import type { Band, TurnFacts } from "./triage.js";
 
 export type { TurnFacts } from "./triage.js";
-export type HostId = "codex" | "opencode" | "pi";
+export type HostId = "codex" | "claude-code" | "opencode" | "pi" | "antigravity";
 export type Strength = "block" | "anchor-nudge" | "pass";
 
 export type ActionKind =
@@ -14,7 +15,7 @@ export type ActionKind =
   | "stop_veto"
   | "log_only";
 
-const ACTION_KINDS: readonly ActionKind[] = [
+export const ACTION_KINDS: readonly ActionKind[] = [
   "inject_nudge",
   "inject_context",
   "require_clarify",
@@ -27,6 +28,7 @@ const ACTION_KINDS: readonly ActionKind[] = [
 export interface RuleWhen {
   event?: "prompt" | "stop";
   touched?: string;
+  source_touched?: boolean;
   substantive?: boolean;
   specs_present?: boolean;
   spec_touched?: boolean;
@@ -50,6 +52,33 @@ export interface RuleWhen {
   arg_match?: string;
 }
 
+export const KNOWN_WHEN_KEYS: ReadonlySet<string> = new Set([
+  "event",
+  "touched",
+  "source_touched",
+  "substantive",
+  "specs_present",
+  "spec_touched",
+  "spec_untouched",
+  "tests_touched",
+  "tests_untouched",
+  "change_log_touched",
+  "change_log_untouched",
+  "band",
+  "len_lt",
+  "len_gte",
+  "has_deictic",
+  "intent",
+  "structured_output",
+  "missing_html",
+  "completion_claim",
+  "verification_missing",
+  "same_failure_gte",
+  "edits_since_test_gte",
+  "tool",
+  "arg_match",
+]);
+
 export interface RuleThen {
   action: ActionKind;
   dedupe_scope?: "session" | "none";
@@ -62,9 +91,22 @@ export interface RuleThen {
   rewrite_value?: string;
 }
 
+export const KNOWN_THEN_KEYS: ReadonlySet<string> = new Set([
+  "action",
+  "dedupe_scope",
+  "text_ref",
+  "text",
+  "obligation",
+  "reason",
+  "budget",
+  "rewrite_arg",
+  "rewrite_value",
+]);
+
 export interface Rule {
   id: string;
   enabled?: boolean;
+  allow_bypass_permissions?: boolean;
   when: RuleWhen;
   then: RuleThen;
 }
@@ -90,13 +132,13 @@ export interface PolicyEvaluateOptions {
 }
 
 export const ENFORCEMENT: Record<ActionKind, Record<HostId, Strength>> = {
-  inject_nudge: { codex: "anchor-nudge", opencode: "anchor-nudge", pi: "anchor-nudge" },
-  inject_context: { codex: "anchor-nudge", opencode: "anchor-nudge", pi: "anchor-nudge" },
-  require_clarify: { codex: "block", opencode: "anchor-nudge", pi: "anchor-nudge" },
-  gate_deny: { codex: "block", opencode: "block", pi: "block" },
-  gate_rewrite: { codex: "block", opencode: "block", pi: "block" },
-  stop_veto: { codex: "block", opencode: "anchor-nudge", pi: "anchor-nudge" },
-  log_only: { codex: "pass", opencode: "pass", pi: "pass" },
+  inject_nudge: { codex: "anchor-nudge", "claude-code": "anchor-nudge", opencode: "anchor-nudge", pi: "anchor-nudge", antigravity: "anchor-nudge" },
+  inject_context: { codex: "anchor-nudge", "claude-code": "anchor-nudge", opencode: "anchor-nudge", pi: "anchor-nudge", antigravity: "anchor-nudge" },
+  require_clarify: { codex: "block", "claude-code": "anchor-nudge", opencode: "anchor-nudge", pi: "anchor-nudge", antigravity: "anchor-nudge" },
+  gate_deny: { codex: "block", "claude-code": "block", opencode: "block", pi: "block", antigravity: "block" },
+  gate_rewrite: { codex: "block", "claude-code": "block", opencode: "block", pi: "block", antigravity: "block" },
+  stop_veto: { codex: "block", "claude-code": "block", opencode: "anchor-nudge", pi: "anchor-nudge", antigravity: "block" },
+  log_only: { codex: "pass", "claude-code": "pass", opencode: "pass", pi: "pass", antigravity: "pass" },
 };
 
 const CATEGORY: Record<ActionKind, "prompt" | "tool" | "stop" | "log"> = {
@@ -119,143 +161,98 @@ const PRIORITY: ActionKind[] = [
   "log_only",
 ];
 
-function unquote(v: string): string {
-  const s = v.trim();
-  if (s.length >= 2 && (s.startsWith('"') && s.endsWith('"') || s.startsWith("'") && s.endsWith("'"))) {
-    return s.slice(1, -1);
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+const KNOWN_RULE_KEYS = new Set(["id", "enabled", "allow_bypass_permissions", "allowBypassPermissions", "when", "then"]);
+
+/** Normalize a raw rule object parsed from YAML/JSON into a typed `Rule`. */
+export function normalizeRuleEntry(raw: unknown, indexLabel: string, errors: string[]): Rule | null {
+  if (!isPlainObject(raw)) {
+    errors.push(`rule ${indexLabel}: expected an object`);
+    return null;
   }
-  return s;
-}
+  const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : undefined;
+  if (!id) {
+    errors.push(`rule ${indexLabel}: missing or invalid \`id\``);
+    return null;
+  }
 
-function coerce(v: string): string | number | boolean {
-  const t = v.trim();
-  if (t === "true") return true;
-  if (t === "false") return false;
-  if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
-  return unquote(t);
-}
-
-function splitTopLevel(s: string): string[] {
-  const parts: string[] = [];
-  let buf = "";
-  let inQuote: string | null = null;
-  let depth = 0;
-  for (const ch of s) {
-    if (inQuote) {
-      buf += ch;
-      if (ch === inQuote) inQuote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      inQuote = ch;
-      buf += ch;
-    } else if (ch === "{") {
-      depth++;
-      buf += ch;
-    } else if (ch === "}") {
-      depth--;
-      buf += ch;
-    } else if (ch === "," && depth === 0) {
-      parts.push(buf);
-      buf = "";
-    } else {
-      buf += ch;
+  for (const key of Object.keys(raw)) {
+    if (!KNOWN_RULE_KEYS.has(key)) {
+      errors.push(`rule ${id}: unknown key \`${key}\``);
     }
   }
-  if (buf.trim()) parts.push(buf);
-  return parts;
-}
 
-function parseFlow(raw: string): { value?: Record<string, string | number | boolean>; error?: string } {
-  const s = raw.trim();
-  if (!s.startsWith("{") || !s.endsWith("}")) {
-    return { error: `expected a flow map { ... }, got: ${raw}` };
+  if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
+    errors.push(`rule ${id}: enabled must be a boolean`);
+    return null;
   }
-  const inner = s.slice(1, -1).trim();
-  const out: Record<string, string | number | boolean> = {};
-  if (!inner) return { value: out };
-  for (const entry of splitTopLevel(inner)) {
-    const idx = entry.indexOf(":");
-    if (idx === -1) return { error: `bad key/value: ${entry}` };
-    const key = unquote(entry.slice(0, idx).trim());
-    const val = coerce(entry.slice(idx + 1));
-    out[key] = val;
-  }
-  return { value: out };
-}
 
-function isIdLine(t: string): boolean {
-  return /^-\s+id\s*:/.test(t);
+  const bypassRaw = raw.allow_bypass_permissions ?? raw.allowBypassPermissions;
+  if (bypassRaw !== undefined && typeof bypassRaw !== "boolean") {
+    errors.push(`rule ${id}: allow_bypass_permissions must be a boolean`);
+    return null;
+  }
+
+  const hasWhen = raw.when !== undefined;
+  const hasThen = raw.then !== undefined;
+
+  if (!hasWhen && !hasThen && (raw.enabled !== undefined || bypassRaw !== undefined)) {
+    // Partial rule override: disable, re-enable from preset catalog, or patch allow_bypass_permissions.
+    return {
+      id,
+      ...(raw.enabled !== undefined ? { enabled: raw.enabled } : {}),
+      ...(bypassRaw !== undefined ? { allow_bypass_permissions: bypassRaw } : {}),
+      when: {},
+      then: { action: "log_only" },
+    };
+  }
+
+  if (!isPlainObject(raw.when)) {
+    errors.push(`rule ${id}: missing or invalid \`when\` map`);
+    return null;
+  }
+  if (!isPlainObject(raw.then)) {
+    errors.push(`rule ${id}: missing or invalid \`then\` map`);
+    return null;
+  }
+
+  return {
+    id,
+    ...(raw.enabled !== undefined ? { enabled: raw.enabled } : {}),
+    ...(bypassRaw !== undefined ? { allow_bypass_permissions: bypassRaw } : {}),
+    when: raw.when as unknown as RuleWhen,
+    then: raw.then as unknown as RuleThen,
+  };
 }
 
 export function parseRules(source: string): { rules: Rule[]; errors: string[] } {
+  const parsed = parseYaml(source);
+  const errors = [...parsed.errors];
   const rules: Rule[] = [];
-  const errors: string[] = [];
-  let current: Partial<Rule> | null = null;
 
-  const finalize = () => {
-    if (!current) return;
-    const id = current.id;
-    const when = current.when;
-    const then = current.then;
-    if (!id) {
-      errors.push(`rule without an id`);
-    } else if (current.enabled !== undefined && typeof current.enabled !== "boolean") {
-      errors.push(`rule ${id}: enabled must be a boolean`);
-    } else if (current.enabled === false && !when && !then) {
-      // A disabled-only entry is a valid override that removes a built-in rule.
-      rules.push({ id, enabled: false, when: {}, then: { action: "log_only" } });
-    } else if (!when) {
-      errors.push(`rule ${id}: missing \`when\``);
-    } else if (!then) {
-      errors.push(`rule ${id}: missing \`then\``);
-    } else {
-      rules.push({ id, when, then });
+  if (parsed.value === null) return { rules, errors };
+
+  const rawList = Array.isArray(parsed.value)
+    ? parsed.value
+    : isPlainObject(parsed.value) && Array.isArray(parsed.value.rules)
+      ? parsed.value.rules
+      : null;
+
+  if (!rawList) {
+    if (errors.length === 0) {
+      errors.push("expected a YAML/JSON list of rules or a config object with `rules`");
     }
-    current = null;
-  };
-
-  const lines = source.split(/\r?\n/);
-  for (const line of lines) {
-    const t = line.trim();
-    if (!t || t.startsWith("#")) continue;
-
-    if (isIdLine(t)) {
-      finalize();
-      const colon = t.indexOf(":");
-      current = { id: unquote(t.slice(colon + 1)) };
-      continue;
-    }
-
-    const colon = t.indexOf(":");
-    if (colon === -1) {
-      errors.push(`cannot parse line: ${t}`);
-      continue;
-    }
-    const key = t.slice(0, colon).trim();
-    const rest = t.slice(colon + 1);
-
-    if (!current) {
-      errors.push(`\`${key}\` outside of a rule: ${t}`);
-      continue;
-    }
-
-    if (key === "enabled") {
-      current.enabled = coerce(rest) as boolean;
-    } else if (key === "when" || key === "then") {
-      const flow = parseFlow(rest);
-      if (flow.error) {
-        errors.push(`rule ${current.id ?? "?"} \`${key}\`: ${flow.error}`);
-      } else if (key === "when") {
-        current.when = flow.value as RuleWhen;
-      } else {
-        current.then = flow.value as unknown as RuleThen;
-      }
-    } else {
-      errors.push(`rule ${current.id ?? "?"}: unknown key \`${key}\``);
-    }
+    return { rules, errors };
   }
-  finalize();
+
+  rawList.forEach((item, idx) => {
+    const rule = normalizeRuleEntry(item, `#${idx + 1}`, errors);
+    if (rule) rules.push(rule);
+  });
+
   return { rules, errors };
 }
 
@@ -265,6 +262,7 @@ function matchWhen(when: RuleWhen, band: Band, facts: TurnFacts, event: "prompt"
     if (facts.touchedPaths === null) return false;
     if (!facts.touchedPaths.some((p) => matchGlob(p, when.touched!))) return false;
   }
+  if (when.source_touched !== undefined && facts.sourceTouched !== when.source_touched) return false;
   if (when.substantive !== undefined && facts.substantive !== when.substantive) return false;
   if (when.specs_present !== undefined && facts.specsPresent !== when.specs_present) return false;
   if (when.spec_touched !== undefined && facts.specTouched !== when.spec_touched) return false;
@@ -305,9 +303,13 @@ export interface ToolFacts {
   editsSinceTest?: number | null;
 }
 
+const HAYSTACK_KEYS = ["command", "cmd", "CommandLine", "path", "file_path", "filePath", "AbsolutePath", "TargetFile", "target_file"] as const;
+
 function argHaystack(tf: ToolFacts): string {
-  if (typeof tf.args.command === "string") return tf.args.command;
-  if (typeof tf.args.path === "string") return tf.args.path;
+  for (const key of HAYSTACK_KEYS) {
+    const value = tf.args[key];
+    if (typeof value === "string") return value;
+  }
   return JSON.stringify(tf.args);
 }
 
@@ -372,7 +374,7 @@ function rulesToActions(selected: Rule[], opts: PolicyEvaluateOptions): Action[]
   for (const r of selected) {
     const cat = CATEGORY[r.then.action];
     if (cat === "tool") {
-      actions.push(toAction(r, opts, `${r.id}|${opts.sessionId ?? ""}|${opts.turnId ?? ""}`));
+      actions.push(toAction(r, `${r.id}|${opts.sessionId ?? ""}|${opts.turnId ?? ""}`));
       continue;
     }
     const scope = r.then.dedupe_scope ?? "session";
@@ -380,12 +382,12 @@ function rulesToActions(selected: Rule[], opts: PolicyEvaluateOptions): Action[]
       ? `${r.id}|${opts.sessionId ?? ""}|${opts.turnId ?? ""}|${actions.length}`
       : `${r.id}|${opts.sessionId ?? ""}`;
     if (scope !== "none" && opts.emitted?.has(dedupeKey)) continue;
-    actions.push(toAction(r, opts, dedupeKey));
+    actions.push(toAction(r, dedupeKey));
   }
   return actions;
 }
 
-function toAction(r: Rule, opts: PolicyEvaluateOptions, dedupeKey: string): Action {
+function toAction(r: Rule, dedupeKey: string): Action {
   return {
     ruleId: r.id,
     kind: r.then.action,
@@ -416,10 +418,16 @@ export function evaluate(band: Band, facts: TurnFacts, rules: Rule[] = [], opts:
 
 export function evaluateTool(tf: ToolFacts, rules: Rule[] = [], opts: PolicyEvaluateOptions = {}): Action[] {
   const toolRules = rules.filter((r) => r.enabled !== false && isToolOnly(r.when));
-  const matched = toolRules.filter((r) => matchToolWhen(r.when, tf));
-  const selected = selectByCategory(matched).filter(
-    (r) => !(r.then.action === "gate_deny" && tf.permission_mode === "bypassPermissions")
-  );
+  const matched = toolRules
+    .filter((r) => matchToolWhen(r.when, tf))
+    .filter(
+      (r) => !(
+        r.then.action === "gate_deny"
+        && tf.permission_mode === "bypassPermissions"
+        && r.allow_bypass_permissions !== false
+      ),
+    );
+  const selected = selectByCategory(matched);
   return rulesToActions(selected, opts);
 }
 
@@ -437,7 +445,6 @@ function isAlwaysTrue(when: RuleWhen): boolean {
 export function lintRules(rules: Rule[]): string[] {
   const issues: string[] = [];
   const seenIds = new Set<string>();
-  const blocking: Rule[] = [];
   const tool: Rule[] = [];
 
   for (const r of rules) {
@@ -446,6 +453,18 @@ export function lintRules(rules: Rule[]): string[] {
     } else {
       seenIds.add(r.id);
     }
+
+    for (const key of Object.keys(r.when)) {
+      if (!KNOWN_WHEN_KEYS.has(key)) {
+        issues.push(`rule ${r.id}: unknown \`when\` key "${key}"`);
+      }
+    }
+    for (const key of Object.keys(r.then)) {
+      if (!KNOWN_THEN_KEYS.has(key)) {
+        issues.push(`rule ${r.id}: unknown \`then\` key "${key}"`);
+      }
+    }
+
     if (!ACTION_KINDS.includes(r.then.action)) {
       issues.push(`unknown action "${r.then.action}" in rule ${r.id}`);
       continue;
@@ -456,10 +475,25 @@ export function lintRules(rules: Rule[]): string[] {
     if (r.then.dedupe_scope !== undefined && !["session", "none"].includes(r.then.dedupe_scope)) {
       issues.push(`rule ${r.id}: dedupe_scope must be "session" or "none"`);
     }
+    if (r.when.arg_match !== undefined) {
+      try {
+        new RegExp(r.when.arg_match);
+      } catch {
+        issues.push(`rule ${r.id}: invalid arg_match regex "${r.when.arg_match}"`);
+      }
+    }
+    if (r.when.tool !== undefined) {
+      for (const pat of r.when.tool.split("|").map((s) => s.trim()).filter(Boolean)) {
+        try {
+          new RegExp(`^${pat}$`);
+        } catch {
+          issues.push(`rule ${r.id}: invalid tool regex "${pat}"`);
+        }
+      }
+    }
     if (isAlwaysTrue(r.when) && (r.then.action === "stop_veto" || r.then.action === "gate_deny")) {
       issues.push(`rule ${r.id}: always-true \`when\` with a blocking action (${r.then.action})`);
     }
-    if (r.then.action === "stop_veto") blocking.push(r);
     if (r.then.action === "gate_deny" || r.then.action === "gate_rewrite") tool.push(r);
   }
 

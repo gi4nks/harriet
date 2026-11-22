@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { bumpVersion, compareVersions, parseConventionalCommit, parseVersion, releaseLevel } from './semver.js'
+import {
+  bumpVersion,
+  compareVersions,
+  CONVENTIONAL_COMMIT_TYPES,
+  extractChangelogNotes,
+  parseConventionalCommit,
+  parseVersion,
+  releaseLevel,
+  validateConventionalCommit,
+} from './semver.js'
 
 describe('stable semantic versions', () => {
   it('parses valid versions and rejects malformed or non-canonical versions', () => {
@@ -33,5 +42,79 @@ describe('stable semantic versions', () => {
     expect(releaseLevel([parseConventionalCommit('fix: repair ledger')])).toBe('patch')
     expect(releaseLevel([parseConventionalCommit('feat!: change policy contract')])).toBe('major')
     expect(releaseLevel([parseConventionalCommit('chore: update deps')])).toBeNull()
+  })
+
+  it('validates strict Conventional Commit subjects and optional merge commits', () => {
+    expect(CONVENTIONAL_COMMIT_TYPES).toContain('feat')
+    expect(validateConventionalCommit('feat(cli): add rules command')).toMatchObject({
+      ok: true,
+      parsed: { type: 'feat', scope: 'cli', level: 'minor' },
+    })
+    expect(validateConventionalCommit('fix!: drop legacy flag\n\nBREAKING CHANGE: flag removed')).toMatchObject({
+      ok: true,
+      parsed: { breaking: true, level: 'major' },
+    })
+    expect(validateConventionalCommit('')).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining('empty'),
+    })
+    expect(validateConventionalCommit('   \nbody')).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining('empty'),
+    })
+    expect(validateConventionalCommit('Feat: uppercase type')).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining('Conventional Commits format'),
+    })
+    expect(validateConventionalCommit('feat(bad scope): spaces in scope')).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining('Conventional Commits format'),
+    })
+    expect(validateConventionalCommit('wip: unsupported type')).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining('Unsupported commit type "wip"'),
+    })
+    expect(validateConventionalCommit('fix:    ')).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining('description cannot be empty'),
+    })
+    expect(validateConventionalCommit('Merge branch \'main\' into feat/test')).toMatchObject({
+      ok: false,
+    })
+    expect(validateConventionalCommit('Merge pull request #12 from org/feat', { allowMerge: true })).toMatchObject({
+      ok: true,
+    })
+  })
+
+  it('extracts versioned changelog sections or bootstrap [Unreleased] notes', () => {
+    const releasedChangelog = `# Changelog
+
+## [Unreleased]
+
+### Added
+- Pending work
+
+## [0.2.0] - 2026-10-20
+### Added
+- Add GitHub Release workflow
+
+## [0.1.0] - 2026-10-19
+### Added
+- Initial release
+`
+    expect(extractChangelogNotes(releasedChangelog, '0.2.0')).toBe('### Added\n- Add GitHub Release workflow')
+    expect(extractChangelogNotes(releasedChangelog, 'v0.1.0')).toBe('### Added\n- Initial release')
+    expect(extractChangelogNotes(releasedChangelog, '0.3.0', { fallbackUnreleased: true })).toBeNull()
+    expect(extractChangelogNotes(releasedChangelog, 'bad-version')).toBeNull()
+
+    const crlfChangelog = '## [Unreleased]\r\n\r\n### Added\r\n- Bootstrap notes\r\n'
+    expect(extractChangelogNotes(crlfChangelog, 'v0.1.0', { fallbackUnreleased: true })).toBe('### Added\n- Bootstrap notes')
+    expect(extractChangelogNotes(crlfChangelog, 'v0.1.0')).toBeNull()
+
+    const emptyUnreleased = '## [Unreleased]\n\n'
+    expect(extractChangelogNotes(emptyUnreleased, '0.1.0', { fallbackUnreleased: true })).toBeNull()
+
+    const emptyVersioned = '## [0.2.0] - 2026-10-20\n\n## [0.1.0] - 2026-10-19\n- Init\n'
+    expect(extractChangelogNotes(emptyVersioned, '0.2.0')).toBeNull()
   })
 })

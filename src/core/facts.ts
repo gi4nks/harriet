@@ -1,7 +1,7 @@
-import { execSync as nodeExecSync } from "child_process";
-import { existsSync as nodeExistsSync, readFileSync as nodeReadFileSync } from "fs";
-import { join } from "path";
-import type { FactInput, LedgerRow } from "./triage.js";
+import { execSync as nodeExecSync } from "node:child_process";
+import { existsSync as nodeExistsSync, readFileSync as nodeReadFileSync } from "node:fs";
+import { join } from "node:path";
+import type { FactInput, LedgerRow, Locale } from "./triage.js";
 
 export interface Io {
   execSync: (cmd: string, opts?: { cwd?: string; timeout?: number }) => string | Buffer;
@@ -15,14 +15,24 @@ export const defaultIo: Io = {
   readFileSync: (p) => nodeReadFileSync(p, "utf8"),
 };
 
+export interface FactPathsConfig {
+  source?: readonly string[];
+  tests?: readonly string[];
+  specs?: readonly string[];
+  changelog?: readonly string[];
+}
+
 export interface CollectorInput {
   prompt?: string;
   history?: string[];
   ledgerPath?: string;
   sessionId?: string;
   specGlob?: string;
+  paths?: FactPathsConfig;
+  locales?: readonly Locale[];
   replyText?: string;
   substantiveThreshold?: number;
+  gitTimeoutMs?: number;
   includeGit?: boolean;
   cwd?: string;
   io?: Io;
@@ -33,17 +43,14 @@ export interface PorcelainEntry {
   path: string;
 }
 
-const DEFAULT_SPEC_GLOB = "docs/specs/**";
-const DEFAULT_TEST_GLOBS = ["test/**", "tests/**", "**/*.test.*", "**/*.spec.*"];
-const DEFAULT_CHANGELOG_GLOBS = ["AGENTS.md", "CHANGELOG.md", "docs/changelog/**"];
+export const DEFAULT_SOURCE_GLOBS: readonly string[] = ["src/**", "packages/**/src/**"];
+export const DEFAULT_SPEC_GLOBS: readonly string[] = ["docs/specs/**"];
+export const DEFAULT_TEST_GLOBS: readonly string[] = ["test/**", "tests/**", "**/*.test.*", "**/*.spec.*"];
+export const DEFAULT_CHANGELOG_GLOBS: readonly string[] = ["CHANGELOG.md", "docs/changelog/**"];
 const DEFAULT_THRESHOLD = 20;
-const GIT_TIMEOUT_MS = 1000;
+const DEFAULT_GIT_TIMEOUT_MS = 1000;
 
-function isSrc(path: string): boolean {
-  return path === "src" || path.startsWith("src/");
-}
-
-function matchesAnyGlob(path: string, patterns: string[]): boolean {
+function matchesAnyGlob(path: string, patterns: readonly string[]): boolean {
   return patterns.some((pattern) => matchGlob(path, pattern));
 }
 
@@ -88,7 +95,7 @@ function matchSegment(segment: string, pattern: string): boolean {
         .replace(/[.+^${}()|[\]\\]/g, "\\$&")
         .replace(/\*/g, "[^/]*")
         .replace(/\?/g, "[^/]") +
-      "$"
+      "$",
   );
   return re.test(segment);
 }
@@ -142,7 +149,7 @@ function readHistory(io: Io, ledgerPath: string | undefined, sessionId: string |
 
 function trailingSameFailures(history: LedgerRow[]): number {
   const outcomes = history.filter(
-    (r) => r.event === "failure" || r.event === "tool_result" || (r.event === "test_run" && r.outcome === "pass")
+    (r) => r.event === "failure" || r.event === "tool_result" || (r.event === "test_run" && r.outcome === "pass"),
   );
   if (outcomes.length === 0) return 0;
   const last = outcomes[outcomes.length - 1]!;
@@ -170,17 +177,24 @@ export type CollectedFacts = FactInput & { sessionHistory: LedgerRow[] };
 
 export function collectTurnFacts(input: CollectorInput): CollectedFacts {
   const io = input.io ?? defaultIo;
-  const specGlob = input.specGlob ?? DEFAULT_SPEC_GLOB;
+  const sourceGlobs = input.paths?.source ?? DEFAULT_SOURCE_GLOBS;
+  const testGlobs = input.paths?.tests ?? DEFAULT_TEST_GLOBS;
+  const specGlobs = input.specGlob ? [input.specGlob] : (input.paths?.specs ?? DEFAULT_SPEC_GLOBS);
+  const changelogGlobs = input.paths?.changelog ?? DEFAULT_CHANGELOG_GLOBS;
+  const locales = input.locales ?? ["en"];
   const threshold = input.substantiveThreshold ?? DEFAULT_THRESHOLD;
+  const gitTimeoutMs = input.gitTimeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
   const out: CollectedFacts = { sessionHistory: [] };
 
-  const hasSpecDir = input.cwd ? io.existsSync(join(input.cwd, specRootDir(specGlob))) : null;
+  const hasSpecDir = input.cwd && specGlobs.length > 0
+    ? specGlobs.some((g) => io.existsSync(join(input.cwd!, specRootDir(g))))
+    : null;
 
   let entries: PorcelainEntry[] | null = null;
   if (input.includeGit !== false) {
     try {
       entries = parsePorcelainZ(
-        String(io.execSync("git status --porcelain=v1 -z 2>/dev/null", { cwd: input.cwd, timeout: GIT_TIMEOUT_MS }))
+        String(io.execSync("git status --porcelain=v1 -z 2>/dev/null", { cwd: input.cwd, timeout: gitTimeoutMs })),
       );
     } catch {
       entries = null;
@@ -190,6 +204,7 @@ export function collectTurnFacts(input: CollectorInput): CollectedFacts {
   if (entries === null) {
     out.touchedPaths = null;
     out.diffSize = null;
+    out.sourceTouched = null;
     out.specsPresent = hasSpecDir;
     out.specTouched = null;
     out.specUntouched = null;
@@ -202,22 +217,23 @@ export function collectTurnFacts(input: CollectorInput): CollectedFacts {
   } else {
     let diffSize: number | null = null;
     try {
-      const unstaged = String(io.execSync("git diff --numstat 2>/dev/null", { cwd: input.cwd, timeout: GIT_TIMEOUT_MS }));
-      const staged = String(io.execSync("git diff --cached --numstat 2>/dev/null", { cwd: input.cwd, timeout: GIT_TIMEOUT_MS }));
+      const unstaged = String(io.execSync("git diff --numstat 2>/dev/null", { cwd: input.cwd, timeout: gitTimeoutMs }));
+      const staged = String(io.execSync("git diff --cached --numstat 2>/dev/null", { cwd: input.cwd, timeout: gitTimeoutMs }));
       diffSize = parseNumstat(unstaged) + parseNumstat(staged);
     } catch {
       diffSize = null;
     }
     const paths = entries.map((e) => e.path);
-    const specTouched = paths.some((p) => matchGlob(p, specGlob));
+    const specTouched = specGlobs.length > 0 && paths.some((p) => matchesAnyGlob(p, specGlobs));
     const specsPresent = specTouched ? true : hasSpecDir;
-    const testsTouched = paths.some((p) => matchesAnyGlob(p, DEFAULT_TEST_GLOBS));
-    const changeLogTouched = paths.some((p) => matchesAnyGlob(p, DEFAULT_CHANGELOG_GLOBS));
-    const srcTouched = paths.some(isSrc);
-    const untrackedSrc = entries.some((e) => e.status.trim() === "??" && isSrc(e.path));
+    const testsTouched = matchesAnyGlobList(paths, testGlobs);
+    const changeLogTouched = matchesAnyGlobList(paths, changelogGlobs);
+    const sourceTouched = matchesAnyGlobList(paths, sourceGlobs);
+    const untrackedSrc = entries.some((e) => e.status.trim() === "??" && matchesAnyGlob(e.path, sourceGlobs));
 
     out.touchedPaths = paths;
     out.diffSize = diffSize;
+    out.sourceTouched = sourceTouched;
     out.specsPresent = specsPresent;
     out.specTouched = specTouched;
     out.specUntouched = specsPresent === false ? false : !specTouched;
@@ -225,7 +241,7 @@ export function collectTurnFacts(input: CollectorInput): CollectedFacts {
     out.testsUntouched = !testsTouched;
     out.changeLogTouched = changeLogTouched;
     out.changeLogUntouched = !changeLogTouched;
-    out.srcChangedWithoutSpec = specsPresent === false ? false : srcTouched && !specTouched;
+    out.srcChangedWithoutSpec = specsPresent === false ? false : sourceTouched && !specTouched;
     if (diffSize === null && !untrackedSrc) out.substantive = null;
     else out.substantive = untrackedSrc || (diffSize as number) >= threshold;
   }
@@ -245,7 +261,9 @@ export function collectTurnFacts(input: CollectorInput): CollectedFacts {
     out.artifactHasStructuredAnalysis =
       /(analy[sz]e|analysis|trade-?offs?|rate.?limit|architect|schema|design)/i.test(reply);
     out.artifactMissingHtml = !/(<html|<\/?\w+>|\bhtml\b|\.html\b)/i.test(reply);
-    out.completionClaim = /\b(done|completed|fixed|implemented|finished|all tests pass)\b|\b(finito|completato|sistemato|risolto)\b/i.test(reply);
+    const enClaim = /\b(done|completed|fixed|implemented|finished|all tests pass)\b/i.test(reply);
+    const itClaim = locales.includes("it") && /\b(finito|completato|sistemato|risolto)\b/i.test(reply);
+    out.completionClaim = enClaim || itClaim;
     out.verificationMissing = out.completionClaim === true && out.editsSinceTest !== null
       ? out.editsSinceTest > 0
       : null;
@@ -258,8 +276,13 @@ export function collectTurnFacts(input: CollectorInput): CollectedFacts {
 
   const turns = (input.history ?? []).slice(-3);
   out.deicticAntecedentInLast3 = turns.some((t) =>
-    /[\w.-]+\/[\w.-]+|[\w-]+\.[A-Za-z]{1,5}/.test(t)
+    /[\w.-]+\/[\w.-]+|[\w-]+\.[A-Za-z]{1,5}/.test(t),
   );
 
   return out;
+}
+
+function matchesAnyGlobList(paths: readonly string[], patterns: readonly string[]): boolean {
+  if (patterns.length === 0) return false;
+  return paths.some((p) => matchesAnyGlob(p, patterns));
 }

@@ -41,28 +41,49 @@ describe("collectTurnFacts", () => {
       },
     });
 
-  it("computes touchedPaths, diffSize and spec/src flags", () => {
+  it("computes touchedPaths, diffSize, sourceTouched, and spec/src flags", () => {
     const facts = collectTurnFacts({
       prompt: "add a handler",
-      io: git(
-        " M src/a.ts\u0000",
-        "10\t2\tsrc/a.ts\n",
-        ""
-      ),
+      io: git(" M src/a.ts\u0000", "10\t2\tsrc/a.ts\n", ""),
       substantiveThreshold: 10,
     });
     expect(facts.touchedPaths).toEqual(["src/a.ts"]);
     expect(facts.diffSize).toBe(12);
+    expect(facts.sourceTouched).toBe(true);
     expect(facts.specTouched).toBe(false);
     expect(facts.specUntouched).toBe(true);
     expect(facts.srcChangedWithoutSpec).toBe(true);
     expect(facts.substantive).toBe(true);
   });
 
+  it("respects custom paths.source, paths.tests, and paths.specs", () => {
+    const facts = collectTurnFacts({
+      cwd: "/go-repo",
+      paths: {
+        source: ["cmd/**", "internal/**"],
+        tests: ["**/*_test.go"],
+        specs: ["specs/**"],
+      },
+      io: fakeIo({
+        execSync: (cmd) => {
+          if (cmd.includes("status")) return Buffer.from(" M cmd/app/main.go\u0000");
+          if (cmd.includes("--cached")) return Buffer.from("");
+          return Buffer.from("30\t0\tcmd/app/main.go\n");
+        },
+        existsSync: (p) => p === "/go-repo/specs",
+      }),
+      substantiveThreshold: 10,
+    });
+    expect(facts.sourceTouched).toBe(true);
+    expect(facts.specsPresent).toBe(true);
+    expect(facts.testsUntouched).toBe(true);
+    expect(facts.srcChangedWithoutSpec).toBe(true);
+  });
+
   it("marks spec touched and clears src-without-spec when a spec file changed", () => {
     const facts = collectTurnFacts({
       prompt: "x",
-      io: git(" M docs/specs/SPEC-005.md\u0000 M src/a.ts\u0000", "30\t0\tsrc/a.ts\n"),
+      io: git(" M docs/specs/SPEC-015.md\u0000 M src/a.ts\u0000", "30\t0\tsrc/a.ts\n"),
       substantiveThreshold: 10,
     });
     expect(facts.specTouched).toBe(true);
@@ -93,6 +114,7 @@ describe("collectTurnFacts", () => {
     const facts = collectTurnFacts({ prompt: "x", io });
     expect(facts.diffSize).toBeNull();
     expect(facts.touchedPaths).toBeNull();
+    expect(facts.sourceTouched).toBeNull();
     expect(facts.specTouched).toBeNull();
     expect(facts.specUntouched).toBeNull();
     expect(facts.srcChangedWithoutSpec).toBeNull();
@@ -111,9 +133,7 @@ describe("collectTurnFacts", () => {
     const io = fakeIo({ existsSync: () => true, readFileSync: () => ledger });
     const facts = collectTurnFacts({ prompt: "x", io, ledgerPath: "/l.jsonl", sessionId: "s1" });
     expect(facts.sessionHistory.every((r) => r.session === "s1" || r.session === undefined)).toBe(true);
-    // trailing consecutive same failure signature within s1
     expect(facts.sameFailureCount).toBe(2);
-    // edits since the last passing test_run (none after it in s1)
     expect(facts.editsSinceTest).toBe(0);
   });
 
@@ -181,6 +201,14 @@ describe("collectTurnFacts", () => {
     expect(facts.editsSinceTest).toBe(2);
   });
 
+  it("gates Italian completionClaim behind locale `it`", () => {
+    const enDefault = collectTurnFacts({ io: fakeIo(), replyText: "tutto finito e risolto" });
+    expect(enDefault.completionClaim).toBe(false);
+
+    const withIt = collectTurnFacts({ io: fakeIo(), replyText: "tutto finito e risolto", locales: ["en", "it"] });
+    expect(withIt.completionClaim).toBe(true);
+  });
+
   it("empty/missing ledger yields empty history and null failure counters", () => {
     const io = fakeIo({ existsSync: () => false });
     const facts = collectTurnFacts({ prompt: "x", io, ledgerPath: "/nope.jsonl", sessionId: "s1" });
@@ -217,13 +245,13 @@ describe("collectTurnFacts", () => {
     const facts = collectTurnFacts({
       prompt: "fix it",
       io: fakeIo(),
-      history: ["the src/recovery/controller is broken"],
+      history: ["the src/core/policy.ts file is broken"],
     });
     expect(facts.deicticAntecedentInLast3).toBe(true);
   });
 
   it("no antecedent when history lacks the referent", () => {
-    const facts = collectTurnFacts({ prompt: "sistemalo", io: fakeIo(), history: [] });
+    const facts = collectTurnFacts({ prompt: "fix it", io: fakeIo(), history: [] });
     expect(facts.deicticAntecedentInLast3).toBe(false);
   });
 });

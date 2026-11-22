@@ -4,10 +4,11 @@ import { parseRules, evaluate, type Rule } from "./policy.js";
 import type { FactInput } from "./triage.js";
 import type { LedgerRecord } from "./ledger.js";
 
-const TOOL_SRC = `- id: deny-secrets
+const TOOL_SRC = `- id: deny-destructive-shell
   when: { tool: "Bash", arg_match: "rm\\s+-rf|\\.env|docker-compose\\s+down\\s+-v" }
   then: { action: gate_deny, reason: "Blocked by safety gate" }
 - id: loop-break
+  allow_bypass_permissions: false
   when: { tool: "Bash", same_failure_gte: 3 }
   then: { action: gate_deny, reason: "3x identical failure; switch strategy" }
 - id: sanitize-write
@@ -21,7 +22,7 @@ const TOOL_RULES = parseRules(TOOL_SRC).rules;
 
 const SAMPLE = `- id: spec-sync
   when: { touched: "src/**", substantive: true, spec_untouched: true }
-  then: { action: stop_veto, obligation: "update docs/specs/SPEC-* + changelog" }
+  then: { action: stop_veto, obligation: "update docs/specs/SPEC-*" }
 - id: clarify-deictic
   when: { band: REQUIRE, len_lt: 8, has_deictic: true }
   then: { action: inject_nudge, text: "ask one question" }
@@ -29,7 +30,7 @@ const SAMPLE = `- id: spec-sync
 const { rules } = parseRules(SAMPLE);
 
 const gateFacts = (): FactInput => ({
-  touchedPaths: ["src/recovery/controller.ts"],
+  touchedPaths: ["src/core/policy.ts"],
   substantive: true,
   specTouched: false,
   specUntouched: true,
@@ -37,9 +38,9 @@ const gateFacts = (): FactInput => ({
 });
 
 describe("A4 runTurn — decisions", () => {
-  it("P0 observe-only records candidates without applying them", () => {
+  it("observe-only records candidates without applying them", () => {
     const out = runTurn(
-      { prompt: "sistemalo", host: "codex", session: "s", turnId: 1 },
+      { prompt: "fix it", host: "codex", session: "s", turnId: 1 },
       { rules, observeOnly: true },
     );
     expect(out.observedActions.map((a) => a.ruleId)).toEqual(["clarify-deictic"]);
@@ -49,7 +50,7 @@ describe("A4 runTurn — decisions", () => {
   });
 
   it("PASS: benign turn with no matching rules emits a single pass row", () => {
-    const out = runTurn({ prompt: "ciao", host: "codex", session: "s", turnId: 1 }, { rules });
+    const out = runTurn({ prompt: "hello", host: "codex", session: "s", turnId: 1 }, { rules });
     expect(out.band).toBe("PASS");
     expect(out.actions).toEqual([]);
     expect(out.rows).toHaveLength(1);
@@ -57,14 +58,20 @@ describe("A4 runTurn — decisions", () => {
     expect(out.rows[0]!.band).toBe("PASS");
   });
 
-  it("REQUIRE: short deictic fires the clarify nudge", () => {
+  it("REQUIRE: short deictic fires the clarify nudge (and supports opt-in locales)", () => {
     const out = runTurn(
-      { prompt: "sistemalo", host: "opencode", session: "s", turnId: 2, facts: { deicticAntecedentInLast3: false } },
-      { rules }
+      { prompt: "fix it", host: "opencode", session: "s", turnId: 2, facts: { deicticAntecedentInLast3: false } },
+      { rules },
     );
     expect(out.band).toBe("REQUIRE");
     expect(out.actions.map((a) => a.kind)).toEqual(["inject_nudge"]);
     expect(out.actions[0]!.ruleId).toBe("clarify-deictic");
+
+    const itDefault = runTurn({ prompt: "sistemalo", host: "opencode", session: "s", turnId: 3 }, { rules });
+    expect(itDefault.band).toBe("PASS");
+
+    const itEnabled = runTurn({ prompt: "sistemalo", host: "opencode", session: "s", turnId: 4 }, { rules, locales: ["en", "it"] });
+    expect(itEnabled.band).toBe("REQUIRE");
   });
 
   it("GATE: substantive src change without spec yields a stop_veto and counts a continuation", () => {
@@ -74,10 +81,10 @@ describe("A4 runTurn — decisions", () => {
     expect(out.continuations).toBe(1);
   });
 
-  it("Budget (I-5): over the continuation cap, the stop_veto is dropped and band fails open to PASS", () => {
+  it("Budget: over the continuation cap, the stop_veto is dropped and band fails open to PASS", () => {
     const out = runTurn(
       { prompt: "add caching", host: "codex", session: "s", turnId: 4, facts: gateFacts(), stopContinuations: 1 },
-      { rules, budgets: { maxContinuations: 1 } }
+      { rules, budgets: { maxContinuations: 1 } },
     );
     expect(out.actions.map((a) => a.kind)).not.toContain("stop_veto");
     expect(out.band).toBe("PASS");
@@ -92,9 +99,9 @@ describe("A4 runTurn — decisions", () => {
 
   it("executes actions and measures injected bytes", () => {
     const extra: Rule[] = [
-      { id: "n", when: { band: "PASS", len_gte: 0 }, then: { action: "inject_context", text: "hello harness" } },
+      { id: "n", when: { band: "PASS", len_gte: 0 }, then: { action: "inject_context", text: "hello harriet" } },
     ];
-    const out = runTurn({ prompt: "ciao", host: "pi", session: "s", turnId: 6 }, { rules: extra });
+    const out = runTurn({ prompt: "hello", host: "pi", session: "s", turnId: 6 }, { rules: extra });
     expect(out.actions[0]!.kind).toBe("inject_context");
     expect(out.rows.find((r) => r.action === "inject_context")!.bytes_injected).toBe(13);
   });
@@ -103,7 +110,7 @@ describe("A4 runTurn — decisions", () => {
     const extra: Rule[] = [
       { id: "emoji", when: { band: "PASS" }, then: { action: "inject_nudge", text: "😀" } },
     ];
-    const event = { prompt: "ciao", host: "codex" as const, session: "s", turnId: 10 };
+    const event = { prompt: "hello", host: "codex" as const, session: "s", turnId: 10 };
     const rejected = runTurn(event, { rules: extra, budgets: { nudgeBytes: 3 } });
     expect(rejected.actions).toEqual([]);
     expect(rejected.rows[0]!.action).toBe("pass");
@@ -117,7 +124,7 @@ describe("A4 runTurn — decisions", () => {
     const extra: Rule[] = [
       { id: "reference", when: { band: "PASS" }, then: { action: "inject_context", text_ref: "é.md" } },
     ];
-    const out = runTurn({ prompt: "ciao", host: "codex", session: "s", turnId: 11 }, { rules: extra });
+    const out = runTurn({ prompt: "hello", host: "codex", session: "s", turnId: 11 }, { rules: extra });
     expect(out.rows[0]!.bytes_injected).toBe(new TextEncoder().encode("é.md").byteLength);
   });
 });
@@ -125,7 +132,7 @@ describe("A4 runTurn — decisions", () => {
 describe("A4 runTurn — ledger wiring", () => {
   it("appends one row per action/decision to the provided sink", () => {
     const written: LedgerRecord[] = [];
-    runTurn({ prompt: "sistemalo", host: "codex", session: "s", turnId: 7, facts: { deicticAntecedentInLast3: false } }, {
+    runTurn({ prompt: "fix it", host: "codex", session: "s", turnId: 7, facts: { deicticAntecedentInLast3: false } }, {
       rules,
       sink: (r) => written.push(r),
     });
@@ -137,15 +144,15 @@ describe("A4 runTurn — ledger wiring", () => {
   });
 
   it("returns rows with the exact snake_case ledger keys", () => {
-    const out = runTurn({ prompt: "ciao", host: "codex", session: "s", turnId: 8 }, { rules });
+    const out = runTurn({ prompt: "hello", host: "codex", session: "s", turnId: 8 }, { rules });
     expect(Object.keys(out.rows[0]!).sort()).toEqual(
-      ["action", "band", "bytes_injected", "event", "host", "session", "ts"].sort()
+      ["action", "band", "bytes_injected", "event", "host", "session", "ts"].sort(),
     );
   });
 
   it("throws on a malformed rules table", () => {
     expect(() =>
-      runTurn({ prompt: "x", host: "codex", session: "s", turnId: 9 }, { rulesSource: "- id: broken\n  when: { touched: \"src/**\"\n  then: { action: stop_veto }\n" })
+      runTurn({ prompt: "x", host: "codex", session: "s", turnId: 9 }, { rulesSource: "- id: broken\n  when: { touched: \"src/**\"\n  then: { action: stop_veto }\n" }),
     ).toThrow();
   });
 });
@@ -153,14 +160,17 @@ describe("A4 runTurn — ledger wiring", () => {
 describe("A2+ runTool — tool-level gating (UC-4/UC-5)", () => {
   it("denies a dangerous Bash command", () => {
     const out = runTool({ tool: "Bash", args: { command: "rm -rf /data" }, host: "codex", session: "s", turnId: 1 }, { rules: TOOL_RULES });
-    expect(out.actions.map((a) => a.ruleId)).toEqual(["deny-secrets"]);
+    expect(out.actions.map((a) => a.ruleId)).toEqual(["deny-destructive-shell"]);
     expect(out.actions[0]!.kind).toBe("gate_deny");
     expect(out.rows[0]!.event).toBe("pre_tool");
     expect(out.rows[0]!.action).toBe("gate_deny");
   });
 
-  it("breaks a stagnation loop after the failure threshold", () => {
-    const out = runTool({ tool: "Bash", args: { command: "make test" }, sameFailureCount: 3, host: "codex", session: "s", turnId: 2 }, { rules: TOOL_RULES });
+  it("breaks a stagnation loop after the failure threshold even with bypassPermissions", () => {
+    const out = runTool(
+      { tool: "Bash", args: { command: "make test" }, permission_mode: "bypassPermissions", sameFailureCount: 3, host: "codex", session: "s", turnId: 2 },
+      { rules: TOOL_RULES },
+    );
     expect(out.actions.map((a) => a.ruleId)).toContain("loop-break");
   });
 
@@ -175,7 +185,7 @@ describe("A2+ runTool — tool-level gating (UC-4/UC-5)", () => {
     expect(out.actions[0]!.rewrite).toEqual({ key: "path", value: "redacted" });
   });
 
-  it("bypassPermissions suppresses deny-gates (host mode read as a fact)", () => {
+  it("bypassPermissions suppresses bypassable deny-gates", () => {
     const out = runTool({ tool: "Bash", args: { command: "rm -rf /" }, permission_mode: "bypassPermissions", host: "codex", session: "s", turnId: 4 }, { rules: TOOL_RULES });
     expect(out.actions).toEqual([]);
   });
@@ -185,8 +195,28 @@ describe("A2+ runTool — tool-level gating (UC-4/UC-5)", () => {
     expect(out.actions.map((a) => a.ruleId)).not.toContain("prompt-only");
   });
 
-  it("evaluate ignores tool-only rules (no leakage into prompt turns)", () => {
-    const actions = evaluate("PASS", { promptTokenCount: 5, verbClass: null, hasDeictic: false, deicticAntecedentInLast3: null, diffSize: 0, touchedPaths: [], specTouched: false, specUntouched: true, sessionHistory: [], sameFailureCount: null, editsSinceTest: null, artifactHasStructuredAnalysis: null, artifactMissingHtml: null, srcChangedWithoutSpec: false, substantive: false }, TOOL_RULES);
+  it("evaluate ignores tool-only rules", () => {
+    const actions = evaluate(
+      "PASS",
+      {
+        promptTokenCount: 5,
+        verbClass: null,
+        hasDeictic: false,
+        deicticAntecedentInLast3: null,
+        diffSize: 0,
+        touchedPaths: [],
+        specTouched: false,
+        specUntouched: true,
+        sessionHistory: [],
+        sameFailureCount: null,
+        editsSinceTest: null,
+        artifactHasStructuredAnalysis: null,
+        artifactMissingHtml: null,
+        srcChangedWithoutSpec: false,
+        substantive: false,
+      },
+      TOOL_RULES,
+    );
     expect(actions).toEqual([]);
   });
 });

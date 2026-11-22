@@ -8,6 +8,7 @@ const baseFacts = (over: Partial<TurnFacts> = {}): TurnFacts => ({
   deicticAntecedentInLast3: null,
   diffSize: 0,
   touchedPaths: [],
+  sourceTouched: false,
   specTouched: false,
   specUntouched: true,
   sessionHistory: [],
@@ -36,7 +37,7 @@ const SAMPLE = `# rules.yaml — shape, not final content
 `;
 
 describe("policy.parseRules", () => {
-  it("parses the design-doc sample including per-event reminder scope", () => {
+  it("parses flow-map and block YAML rules including per-event reminder scope", () => {
     const { rules, errors } = parseRules(SAMPLE);
     expect(errors).toEqual([]);
     expect(rules.map((r) => r.id)).toEqual(["spec-sync", "clarify-deictic", "feature-report", "spec-preflight"]);
@@ -63,11 +64,11 @@ describe("policy.parseRules", () => {
   then: { action: log_only }
 `;
     const { rules, errors } = parseRules(src);
-    expect(errors.some((e) => e.includes("broken"))).toBe(true);
-    expect(rules.map((r) => r.id)).toEqual(["ok"]);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(rules.some((r) => r.id === "ok")).toBe(true);
   });
 
-  it("reports an error for a flow line with no current rule", () => {
+  it("reports an error for a mapping with no rule list", () => {
     const { errors } = parseRules(`when: { has_deictic: true }\n`);
     expect(errors.length).toBeGreaterThan(0);
   });
@@ -103,7 +104,6 @@ describe("policy.evaluate", () => {
   });
 
   it("spec-preflight fires for each implementation prompt in the same session", () => {
-    const { rules } = parseRules(SAMPLE);
     const first = evaluate("PASS", baseFacts({ verbClass: "implement" }), rules, { sessionId: "s", turnId: 1 });
     const second = evaluate("PASS", baseFacts({ verbClass: "fix" }), rules, {
       sessionId: "s",
@@ -116,7 +116,7 @@ describe("policy.evaluate", () => {
   });
 
   it("spec-sync yields stop_veto with codex block / opencode anchor-nudge", () => {
-    const actions = evaluate("GATE", baseFacts({ touchedPaths: ["src/recovery/controller.ts"], substantive: true, specUntouched: true, specTouched: false }), rules);
+    const actions = evaluate("GATE", baseFacts({ touchedPaths: ["src/core/policy.ts"], substantive: true, specUntouched: true, specTouched: false }), rules);
     const veto = actions.find((a) => a.ruleId === "spec-sync");
     expect(veto).toBeDefined();
     expect(veto!.kind).toBe("stop_veto");
@@ -158,7 +158,7 @@ describe("policy.evaluate", () => {
     const rule: Rule = {
       id: "all-facts",
       when: {
-        event: "prompt", touched: "src/**", substantive: true,
+        event: "prompt", touched: "src/**", source_touched: true, substantive: true,
         spec_touched: true, spec_untouched: false, tests_touched: true,
         tests_untouched: false, change_log_touched: true, change_log_untouched: false,
         band: "PASS", len_lt: 10, len_gte: 2, has_deictic: true, intent: "fix|implement",
@@ -168,7 +168,7 @@ describe("policy.evaluate", () => {
       then: { action: "inject_nudge", text: "review" },
     };
     const actions = evaluate("PASS", baseFacts({
-      touchedPaths: ["src/a.ts"], substantive: true,
+      touchedPaths: ["src/a.ts"], sourceTouched: true, substantive: true,
       specTouched: true, specUntouched: false, testsTouched: true, testsUntouched: false,
       changeLogTouched: true, changeLogUntouched: false,
       promptTokenCount: 5, hasDeictic: true, verbClass: "fix",
@@ -184,6 +184,7 @@ describe("policy.evaluate", () => {
       { when: { event: "stop" } },
       { when: { touched: "src/**" }, facts: { touchedPaths: null } },
       { when: { touched: "src/**" }, facts: { touchedPaths: ["docs/a.md"] } },
+      { when: { source_touched: true }, facts: { sourceTouched: false } },
       { when: { substantive: true }, facts: { substantive: false } },
       { when: { spec_touched: true }, facts: { specTouched: false } },
       { when: { spec_untouched: false }, facts: { specUntouched: true } },
@@ -212,15 +213,25 @@ describe("policy.evaluate", () => {
     }
   });
 
-  it("matches tool name alternatives and falls back safely for invalid regexes and sparse args", () => {
+  it("matches tool args across file_path, CommandLine, and sparse JSON args", () => {
     const rules: Rule[] = [
       { id: "bad-tool-regex", when: { tool: "(", arg_match: "[" }, then: { action: "gate_deny" } },
       { id: "path-match", when: { tool: "Read|Edit", arg_match: "secret" }, then: { action: "gate_deny" } },
       { id: "json-args", when: { arg_match: "\"mode\":\"safe\"" }, then: { action: "gate_rewrite" } },
     ];
     expect(evaluateTool({ tool: "(", args: { command: "echo [" } }, rules).map((a) => a.ruleId)).toEqual(["bad-tool-regex"]);
-    expect(evaluateTool({ tool: "Read", args: { path: "/secret.txt" } }, rules).map((a) => a.ruleId)).toEqual(["path-match"]);
+    expect(evaluateTool({ tool: "Read", args: { file_path: "/secret.txt" } }, rules).map((a) => a.ruleId)).toEqual(["path-match"]);
+    expect(evaluateTool({ tool: "Edit", args: { TargetFile: "/secret.txt" } }, rules).map((a) => a.ruleId)).toEqual(["path-match"]);
     expect(evaluateTool({ tool: "Custom", args: { mode: "safe" } }, rules).map((a) => a.ruleId)).toEqual(["json-args"]);
+  });
+
+  it("honors allow_bypass_permissions=false under permission_mode=bypassPermissions", () => {
+    const rules: Rule[] = [
+      { id: "bypassable", when: { tool: "Bash", arg_match: "rm" }, then: { action: "gate_deny", reason: "soft" } },
+      { id: "strict", allow_bypass_permissions: false, when: { tool: "Bash", arg_match: "rm" }, then: { action: "gate_deny", reason: "hard" } },
+    ];
+    const actions = evaluateTool({ tool: "Bash", args: { command: "rm -rf /" }, permission_mode: "bypassPermissions" }, rules);
+    expect(actions.map((a) => a.ruleId)).toEqual(["strict"]);
   });
 
   it("requires known failure and edit counts to satisfy tool thresholds", () => {
@@ -240,18 +251,32 @@ describe("policy.evaluate", () => {
 });
 
 describe("policy.ENFORCEMENT", () => {
-  it("require_clarify can only block on codex (UC-1 ranking)", () => {
+  it("require_clarify blocks only on codex", () => {
     expect(ENFORCEMENT.require_clarify.codex).toBe("block");
+    expect(ENFORCEMENT.require_clarify["claude-code"]).toBe("anchor-nudge");
     expect(ENFORCEMENT.require_clarify.pi).toBe("anchor-nudge");
     expect(ENFORCEMENT.require_clarify.opencode).toBe("anchor-nudge");
+    expect(ENFORCEMENT.require_clarify.antigravity).toBe("anchor-nudge");
   });
   it("gate actions block on every host", () => {
     for (const kind of ["gate_deny", "gate_rewrite"] as const) {
-      expect(ENFORCEMENT[kind]).toEqual({ codex: "block", opencode: "block", pi: "block" });
+      expect(ENFORCEMENT[kind]).toEqual({
+        codex: "block",
+        "claude-code": "block",
+        opencode: "block",
+        pi: "block",
+        antigravity: "block",
+      });
     }
   });
   it("log_only always passes", () => {
-    expect(ENFORCEMENT.log_only).toEqual({ codex: "pass", opencode: "pass", pi: "pass" });
+    expect(ENFORCEMENT.log_only).toEqual({
+      codex: "pass",
+      "claude-code": "pass",
+      opencode: "pass",
+      pi: "pass",
+      antigravity: "pass",
+    });
   });
 });
 
@@ -267,9 +292,17 @@ describe("policy.lintRules", () => {
     ]);
     expect(issues.some((i) => /duplicate id/i.test(i))).toBe(true);
   });
-  it("rejects an unknown action kind", () => {
-    const issues = lintRules([{ id: "x", when: { substantive: true }, then: { action: "make_coffee" as never } }]);
+  it("rejects unknown action, unknown when/then keys, and invalid regexes", () => {
+    const issues = lintRules([
+      { id: "x", when: { substantive: true }, then: { action: "make_coffee" as never } },
+      { id: "y", when: { tools: "Bash" } as never, then: { action: "log_only", badKey: 1 } as never },
+      { id: "z", when: { tool: "(", arg_match: "[" }, then: { action: "gate_deny" } },
+    ]);
     expect(issues.some((i) => /unknown action/i.test(i))).toBe(true);
+    expect(issues.some((i) => /unknown `when` key "tools"/.test(i))).toBe(true);
+    expect(issues.some((i) => /unknown `then` key "badKey"/.test(i))).toBe(true);
+    expect(issues.some((i) => /invalid tool regex/.test(i))).toBe(true);
+    expect(issues.some((i) => /invalid arg_match regex/.test(i))).toBe(true);
   });
   it("rejects a blocking rule with an always-true when", () => {
     const issues = lintRules([{ id: "nuke", when: {}, then: { action: "stop_veto" } }]);

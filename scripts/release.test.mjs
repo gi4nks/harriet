@@ -78,3 +78,109 @@ test('release apply refuses a dirty worktree before changing version files', () 
     rmSync(dirty, { recursive: true, force: true })
   }
 })
+
+test('check-commits validates messages, env vars, commit ranges, and zero-base ranges', () => {
+  const repo = mkdtempSync(path.join(tmpdir(), 'harriet-commits-test-'))
+  try {
+    const checkScript = path.join(projectRoot, 'scripts/check-commits.mjs')
+    const execGit = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim()
+    execGit(['init', '-q'])
+    execGit(['config', 'user.name', 'Harriet Test'])
+    execGit(['config', 'user.email', 'harriet-test@example.invalid'])
+    execGit(['commit', '--allow-empty', '-m', 'chore: init repo'])
+    const baseSha = execGit(['rev-parse', 'HEAD'])
+    execGit(['commit', '--allow-empty', '-m', 'feat(release): support github releases'])
+    execGit(['commit', '--allow-empty', '-m', 'Merge branch \'main\' into feat/release'])
+    const headSha = execGit(['rev-parse', 'HEAD'])
+
+    const msgOut = execFileSync('node', [checkScript, '--message', 'fix(core): handle edge case'], { encoding: 'utf8' })
+    assert.match(msgOut, /Conventional Commits check passed/)
+
+    const envOut = execFileSync('node', [checkScript, '--env', 'HARRIET_PR_TITLE'], {
+      encoding: 'utf8',
+      env: { ...process.env, HARRIET_PR_TITLE: 'docs(release): document semver workflow' },
+    })
+    assert.match(envOut, /Conventional Commits check passed/)
+
+    const rangeOut = execFileSync('node', [checkScript, '--cwd', repo, '--range', `${baseSha}..${headSha}`], { encoding: 'utf8' })
+    assert.match(rangeOut, /2 commits/)
+
+    const zeroRangeOut = execFileSync('node', [
+      checkScript,
+      '--cwd', repo,
+      '--range', `0000000000000000000000000000000000000000..${baseSha}`,
+    ], { encoding: 'utf8' })
+    assert.match(zeroRangeOut, /1 commit\)/)
+
+    assert.throws(
+      () => execFileSync('node', [checkScript, '--message', 'bad commit subject'], { encoding: 'utf8', stdio: 'pipe' }),
+      (error) => error.status === 1 && /Invalid Conventional Commit/.test(error.stderr.toString()),
+    )
+
+    assert.throws(
+      () => execFileSync('node', [checkScript, '--env', 'HARRIET_PR_TITLE'], {
+        encoding: 'utf8',
+        stdio: 'pipe',
+        env: { ...process.env, HARRIET_PR_TITLE: 'WIP: broken title' },
+      }),
+      (error) => error.status === 1 && /Invalid Conventional Commit/.test(error.stderr.toString()),
+    )
+
+    execGit(['commit', '--allow-empty', '-m', 'update stuff without type'])
+    const badHead = execGit(['rev-parse', 'HEAD'])
+    assert.throws(
+      () => execFileSync('node', [checkScript, '--cwd', repo, '--range', `${headSha}..${badHead}`], { encoding: 'utf8', stdio: 'pipe' }),
+      (error) => error.status === 1 && /Invalid Conventional Commit/.test(error.stderr.toString()),
+    )
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('release-notes extracts changelog sections, falls back on bootstrap, writes files, and enforces --strict', () => {
+  const notesDir = mkdtempSync(path.join(tmpdir(), 'harriet-notes-test-'))
+  try {
+    const notesScript = path.join(projectRoot, 'scripts/release-notes.mjs')
+    const releasedFile = path.join(notesDir, 'CHANGELOG.released.md')
+    writeFileSync(releasedFile, [
+      '# Changelog',
+      '',
+      '## [Unreleased]',
+      '',
+      '### Added',
+      '- Unreleased item',
+      '',
+      '## [0.2.0] - 2026-11-22',
+      '### Added',
+      '- Automated GitHub Release workflow',
+      '',
+      '## [0.1.0] - 2026-10-19',
+      '### Added',
+      '- Initial release',
+      '',
+    ].join('\n'))
+
+    const extracted = execFileSync('node', [notesScript, 'v0.2.0', '--changelog', releasedFile], { encoding: 'utf8' })
+    assert.equal(extracted.trim(), '### Added\n- Automated GitHub Release workflow')
+
+    const outFile = path.join(notesDir, 'release-notes.md')
+    const writeMsg = execFileSync('node', [notesScript, '0.2.0', '--changelog', releasedFile, '--out', outFile], { encoding: 'utf8' })
+    assert.match(writeMsg, /Wrote release notes for v0\.2\.0/)
+    assert.equal(readFileSync(outFile, 'utf8'), '### Added\n- Automated GitHub Release workflow\n')
+
+    const fallbackMissing = execFileSync('node', [notesScript, 'v0.3.0', '--changelog', releasedFile], { encoding: 'utf8' })
+    assert.equal(fallbackMissing.trim(), 'Release v0.3.0. See CHANGELOG.md for details.')
+
+    assert.throws(
+      () => execFileSync('node', [notesScript, 'v0.3.0', '--changelog', releasedFile, '--strict'], { encoding: 'utf8', stdio: 'pipe' }),
+      (error) => error.status === 1 && /No changelog notes found for 0\.3\.0/.test(error.stderr.toString()),
+    )
+
+    const bootstrapFile = path.join(notesDir, 'CHANGELOG.bootstrap.md')
+    writeFileSync(bootstrapFile, '# Changelog\n\n## [Unreleased]\n\n### Added\n- First public baseline\n')
+    const bootstrapNotes = execFileSync('node', [notesScript, 'v0.1.0', '--changelog', bootstrapFile], { encoding: 'utf8' })
+    assert.equal(bootstrapNotes.trim(), '### Added\n- First public baseline')
+  } finally {
+    rmSync(notesDir, { recursive: true, force: true })
+  }
+})

@@ -1,0 +1,19 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "type": "command", "command": "harriet on --host antigravity SessionStart" }
+    ],
+    "UserPromptSubmit": [
+      { "type": "command", "command": "harriet on --host antigravity UserPromptSubmit" }
+    ],
+    "PreToolUse": [
+      { "type": "command", "command": "harriet on --host antigravity PreToolUse" }
+    ],
+    "PostToolUse": [
+      { "type": "command", "command": "harriet on --host antigravity PostToolUse" }
+    ],
+    "Stop": [
+      { "type": "command", "command": "harriet on --host antigravity Stop" }
+    ]
+  }
+}

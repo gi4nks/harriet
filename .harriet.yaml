@@ -1,0 +1,31 @@
+version: 1
+mode: enforce
+extends:
+  - preset:safety
+  - preset:verification
+  - preset:spec-driven
+
+paths:
+  source:
+    - "src/**"
+  tests:
+    - "src/**/*.test.ts"
+  specs:
+    - "docs/specs/**"
+  changelog:
+    - "CHANGELOG.md"
+
+detection:
+  locales:
+    - "en"
+  substantiveDiffLines: 20
+
+limits:
+  sameFailureLimit: 3
+  maxContinuations: 1
+  nudgeBudgetBytes: 500
+  factsCacheTtlMs: 3000
+
+rules:
+  - id: deny-force-push
+    allowBypassPermissions: false

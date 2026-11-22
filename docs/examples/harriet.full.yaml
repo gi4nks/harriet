@@ -1,0 +1,61 @@
+# Full reference Harriet configuration (.harriet.yaml or ~/.config/harriet/config.yaml)
+version: 1
+mode: enforce                 # enforce | observe
+
+extends:
+  - preset:safety             # destructive shell, env reads, destructive git, force push, dep review
+  - preset:verification       # loop-break (3x failure), test-after-edits, completion-verification, tests-sync
+  # Opt-in presets:
+  # - preset:spec-driven      # spec-preflight & spec-sync (when specs dir exists)
+  # - preset:clarify          # clarify-deictic for ambiguous short prompts
+  # - preset:artifacts        # feature-report HTML nudge for structured analysis
+
+paths:
+  source:
+    - "src/**"
+    - "packages/**/src/**"
+  tests:
+    - "test/**"
+    - "tests/**"
+    - "**/*.test.*"
+    - "**/*.spec.*"
+  specs:
+    - "docs/specs/**"
+  changelog:
+    - "CHANGELOG.md"
+    - "docs/changelog/**"
+
+detection:
+  locales:
+    - "en"                    # add "it" for Italian verb/clitic/completion detection
+  substantiveDiffLines: 20
+  testCommands:
+    - "(?:^|[\\s;&|])(?:npm|pnpm|yarn|bun)\\s+(?:run\\s+)?test(?=$|[\\s;&|:]|\\/)"
+    - "(?:^|[\\s;&|])(?:npx|bunx)\\s+(?:vitest|jest|playwright)(?:\\s|$)"
+    - "(?:^|[\\s;&|])(?:go\\s+test|cargo\\s+test|pytest|dotnet\\s+test)(?:\\s|$)"
+
+limits:
+  clarifyDeicticTokens: 8
+  sameFailureLimit: 3
+  maxContinuations: 1
+  nudgeBudgetBytes: 500
+  openStateMaxChars: 2500
+  gitTimeoutMs: 1000
+  factsCacheTtlMs: 3000
+
+# Optional custom storage overrides (defaults follow XDG Base Directory spec)
+# storage:
+#   stateDir: "~/.local/state/harriet/ledger"
+#   cacheDir: "~/.cache/harriet"
+
+rules:
+  - id: deny-force-push
+    allowBypassPermissions: false
+
+  - id: deny-prod-delete
+    when:
+      tool: Bash
+      arg_match: "kubectl\\s+delete\\s+(namespace|ns)\\s+prod"
+    then:
+      action: gate_deny
+      reason: "Blocked: review production namespace deletion manually."

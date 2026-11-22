@@ -1,83 +1,87 @@
 # SPEC-014: Policy Configuration and CLI Inspection
 
-**Status:** Implemented
-**Date:** 2026-10-19
-**Cluster:** Policy / Adapters / CLI
+- **ID**: SPEC-014
+- **Cluster**: Config / CLI
+- **Status**: Implemented
+- **Date**: 2026-11-21
+- **Source**: verified from `src/config/{yaml,presets,paths,schema,rules}.ts`, `src/core/rule-source.ts`, and `src/cli/harriet.ts`
 
-## Problem
+## 1. Purpose
 
-Harriet's policy triggers and effects were difficult to inspect and customize.
-Rules could be added or overridden by ID, but there was no disabled-only
-override. Codex, Pi, and OpenCode also did not share project policy discovery,
-and operators had no human-readable command to inspect active rules or recent
-ledger actions.
+Provide zero-dependency declarative YAML/JSON configuration, composable presets,
+XDG-aware path discovery, strict linting, and inspection commands shared across
+every host adapter.
 
-## Behavior
+## 2. Scope
 
-1. Effective policy starts with built-in rules.
-2. `~/.harriet/rules.yaml` is the optional global policy. Without
-   `# extends: defaults`, it replaces the built-ins, preserving prior behavior.
-   With the directive, it overlays built-ins by rule ID.
-3. Project policy is `.harriet.yaml` or `rules.yaml` in the active project
-   directory. `.harriet.yaml` takes precedence if both exist. Project rules
-   overlay the effective global policy by ID and therefore preserve unrelated
-   global rules.
-4. A rule with `enabled: false` is removed from the effective policy. A
-   disabled-only override may contain only `id` and `enabled`.
-5. A project rule can restore a globally disabled built-in by supplying the
-   same ID, `enabled: true`, and its complete `when`/`then` definition. The
-   disabled-only form is not a re-enable marker.
-6. Codex, Pi, and OpenCode use the same resolver. Pi/OpenCode integrations can
-   provide an explicit project `cwd`; otherwise the host process working
-   directory is used.
-7. `harriet rules` prints policy source paths and active rule conditions and
-   actions. `harriet log` prints up to 15 latest non-pass ledger entries for
-   today. `harriet lint` validates the effective policy; an explicit file path
-   validates that file.
-8. Prompt action rules default to session deduplication. A rule can set
-   `then.dedupe_scope: none` to emit on every matching prompt event; this is used
-   by the built-in spec preflight reminder.
+- **In scope**: block+flow YAML and JSON parsing, preset expansion, global/project
+  layering, rule enabling/disabling/patching, XDG and `HARRIET_*` paths, and CLI
+  inspection (`rules`, `lint`, `log`, `status`, `stats`).
+- **Out of scope**: host-specific serialization (SPEC-013, SPEC-017, SPEC-019).
+- **Entry points**: `parseYaml`, `resolveHarrietConfig`, `loadHarrietConfig`, `loadRuleConfig`,
+  `resolveRuleSource`, `resolveRuleLayers`, `runCli`.
 
-The supported facts, conditions, action kinds, host event matchers, and
-host-specific action semantics remain code-defined. This change makes existing
-policy vocabulary configurable; it does not add a new rule language.
+## 3. Data Model
 
-## Acceptance Criteria
+- `HarrietConfig` (`version: 1`, `mode`, `extends`, `paths`, `detection`, `limits`,
+  `storage`, `rules`) in `src/config/schema.ts`.
+- Default presets: `["safety", "verification"]`. Opt-in presets: `spec-driven`, `clarify`, `artifacts`.
 
-- **G1 — Disable a built-in:** Given an extending global policy with
-  `spec-sync` set to `enabled: false`, when policy is resolved, then that rule
-  is absent and other built-ins remain active.
-- **G2 — Layer project policy:** Given global and project policies, when they
-  define the same ID, then the project definition wins while unrelated global
-  and built-in rules remain active.
-- **G3 — Project-only policy:** Given only a project policy, when resolved,
-  then its rules overlay built-ins.
-- **G4 — Filename precedence:** Given both `.harriet.yaml` and `rules.yaml` in
-  the project, when resolved, then `.harriet.yaml` is used.
-- **G5 — Host parity:** Given project policy and a project `cwd`, when Pi or
-  OpenCode evaluates a matching tool event, then the project rule is enforced.
-- **G6 — Explain active policy:** Given `harriet rules`, when policy is valid,
-  then output includes sources, active rule IDs, trigger conditions, and
-  actions.
-- **G7 — Inspect ledger:** Given more than 15 non-pass ledger rows, when
-  `harriet log` runs, then it displays only the latest 15 non-pass entries.
-- **G8 — Safe configuration errors:** Given invalid YAML, `harriet lint`
-  reports an error and returns a failing exit code.
-- **G9 — Restore a disabled built-in:** Given a global disabled-only entry and a
-  project definition with the same ID plus `enabled: true`, `when`, and `then`,
-  when layers resolve, then the project definition is active.
-- **G10 — Repeat a per-event policy reminder:** Given a rule with
-  `dedupe_scope: none`, when it matches multiple prompt events in one session,
-  then Harriet emits the action for every event.
+## 4. Flows
 
-## Verification
+1. Global config discovery checks `$HARRIET_CONFIG`, `$HARRIET_CONFIG_DIR`/`$HARRIET_HOME`,
+   `$XDG_CONFIG_HOME/harriet`, `~/.config/harriet` (`config.yaml|yml|json|rules.yaml`), and
+   falls back to legacy `~/.harriet/rules.yaml` (`src/config/paths.ts`).
+2. Project config discovery checks `.harriet.yaml`, `.harriet.yml`, `.harriet.json`, and
+   `rules.yaml` in `cwd` (`src/config/paths.ts`).
+3. Legacy top-level rule lists with `# extends: defaults` anywhere in leading comments
+   overlay default presets rather than requiring the directive on line 1 (`src/config/yaml.ts`).
+4. `{ id, enabled: false }` disables a rule; `{ id, enabled: true }` restores a preset
+   rule from the built-in catalog without repeating `when`/`then`; `{ id, allowBypassPermissions }`
+   patches bypass behavior on an existing rule (`src/config/schema.ts`).
+5. `harriet lint` validates syntax, schema keys, regex patterns, and non-commutative pairs.
+6. `harriet rules`, `harriet log`, `harriet status`, and `harriet stats` inspect active
+   configuration and ledger records (`src/cli/harriet.ts`).
 
-- `src/core/rule-source.test.ts`
-- `src/config/rules.test.ts`
-- `src/cli/harriet.test.ts`
-- `src/adapters/pi.test.ts`
-- `src/adapters/opencode.test.ts`
-- Full project checks: `npm test`, `npm run typecheck`, `make build`.
+## 5. Invariants & Business Rules
 
-For host action semantics, see SPEC-015 and SPEC-017. For ledger behavior, see
-SPEC-016. Operator instructions are consolidated in `docs/handbook.md`.
+- Zero external runtime dependencies in `src/`.
+- Unknown config, `when`, or `then` keys and invalid regexes fail strict validation in `lintRules` / `parseConfigLayer`.
+- Invalid `on` policy config fails open on stdout (`{}` exit `0`) while writing diagnostics to `stderr`.
+
+## 6. Operator Surface
+
+CLI commands: `harriet rules [--json]`, `harriet lint [path]`, `harriet log [--limit N] [--session ID] [--json]`,
+`harriet status`, `harriet stats [--json]`.
+
+## 7. Acceptance Criteria (Given/When/Then)
+
+- **G1**: Given a global file with a filename comment on line 1 and `# extends: defaults` on line 2,
+  when parsed and resolved, then built-in default rules remain active alongside custom overrides.
+- **G2**: Given block-style YAML or `.harriet.json`, when loaded, then `paths`, `detection`, `limits`,
+  `storage`, and `rules` are parsed and validated identically.
+- **G3**: Given a globally disabled preset rule and a project rule `{ id, enabled: true }`,
+  when layers merge, then the preset rule is restored cleanly without repeating `when`/`then`.
+- **G4**: Given an unknown `when` key or invalid `arg_match` regex, when `harriet lint` runs,
+  then exit code is `1` and issues list the exact offending key or pattern.
+- **G5**: Given XDG or `HARRIET_*` environment variables, when paths resolve, then configured
+  directories take precedence over `~/.config/harriet` and legacy `~/.harriet/rules.yaml`.
+
+## 8. Key Implementation Map
+
+| Concern | File(s) |
+|---|---|
+| Zero-dep YAML/JSON parser | `src/config/yaml.ts` |
+| Presets & catalog | `src/config/presets.ts` |
+| XDG & env path resolution | `src/config/paths.ts` |
+| Schema validation & layering | `src/config/schema.ts`, `src/config/rules.ts`, `src/core/rule-source.ts` |
+| CLI commands | `src/cli/harriet.ts` |
+| Tests | `src/config/*.test.ts`, `src/core/rule-source.test.ts`, `src/cli/harriet.test.ts` |
+
+## 9. Open Questions / Discrepancies
+
+- None.
+
+## 10. Related
+
+- SPEC-015 host policy pipeline, SPEC-016 ledger/cache, SPEC-019 CLI DX.

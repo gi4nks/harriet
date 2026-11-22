@@ -1,4 +1,4 @@
-.PHONY: build typecheck test coverage release-bootstrap release-dry-run release-apply demo clean
+.PHONY: build typecheck test coverage commits-check release-notes release-bootstrap release-dry-run release-apply clean
 
 build:
 	npm run build
@@ -12,6 +12,12 @@ test:
 coverage:
 	npm run test:coverage
 
+commits-check: build
+	node scripts/check-commits.mjs
+
+release-notes: build
+	node scripts/release-notes.mjs
+
 release-bootstrap: build
 	node scripts/release.mjs --bootstrap
 
@@ -23,18 +29,6 @@ release-apply: build
 
 test-watch:
 	npx vitest
-
-demo:
-	npx tsx use-cases/flight-booking.ts
-
-demo-linkedin:
-	npx tsx use-cases/linkedin-job-scraper.ts
-
-demo-greenhouse:
-	npx tsx use-cases/greenhouse-job-scraper.ts
-
-demo-omlx:
-	npx tsx use-cases/omlx-agent.ts
 
 clean:
 	rm -rf dist/

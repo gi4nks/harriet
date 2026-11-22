@@ -31,35 +31,38 @@ describe("triage.classify (pure, no I/O)", () => {
   });
 
   describe("verb / intent detection", () => {
-    const cases: [string, string][] = [
+    const enCases: [string, string][] = [
       ["fix the timeout", "fix"],
       ["bug fixing for the timeout", "fix"],
-      ["correggi il bug nel timeout", "fix"],
-      ["sistema il bug nel parser", "fix"],
       ["refactor the parser", "fix"],
       ["implement a policy gate", "implement"],
-      ["implementa un controllo sulle spec", "implement"],
       ["add a new tool", "add"],
-      ["aggiungi un controllo per le spec", "add"],
       ["review this diff", "review"],
       ["analyze the rate limiting tradeoff", "analyze"],
       ["design the schema", "design"],
     ];
-    for (const [prompt, intent] of cases) {
+    for (const [prompt, intent] of enCases) {
       it(`classifies "${prompt}" as ${intent}`, () => {
         expect(classify(prompt).facts.verbClass).toBe(intent);
       });
     }
+
+    it("gates Italian intent verbs behind opt-in locale `it`", () => {
+      expect(classify("correggi il bug nel parser").facts.verbClass).toBeNull();
+      expect(classify("correggi il bug nel parser", {}, { locales: ["en", "it"] }).facts.verbClass).toBe("fix");
+      expect(classify("implementa un controllo sulle spec", {}, { locales: ["it"] }).facts.verbClass).toBe("implement");
+      expect(classify("aggiungi un controllo", {}, { locales: ["it"] }).facts.verbClass).toBe("add");
+    });
+
     it("returns null intent for unrecognized verbs", () => {
-      expect(classify("ciao come stai").facts.verbClass).toBeNull();
+      expect(classify("hello there").facts.verbClass).toBeNull();
     });
   });
 
   describe("token count", () => {
     it("empty prompt yields 1", () => expect(classify("").facts.promptTokenCount).toBe(1));
     it("counts roughly length/4", () => {
-      const r = classify("a".repeat(40)).facts.promptTokenCount;
-      expect(r).toBe(10);
+      expect(classify("a".repeat(40)).facts.promptTokenCount).toBe(10);
     });
   });
 
@@ -70,10 +73,11 @@ describe("triage.classify (pure, no I/O)", () => {
     it("does not treat 'it' inside 'timeout' as a deictic", () => {
       expect(classify("check the timeout").facts.hasDeictic).toBe(false);
     });
-    it("flags Italian clitic imperatives", () => {
-      expect(classify("sistemalo").facts.hasDeictic).toBe(true);
-      expect(classify("correggilo").facts.hasDeictic).toBe(true);
-      expect(classify("fallo").facts.hasDeictic).toBe(true);
+    it("flags Italian clitic imperatives only when locale `it` is enabled", () => {
+      expect(classify("sistemalo").facts.hasDeictic).toBe(false);
+      expect(classify("sistemalo", {}, { locales: ["en", "it"] }).facts.hasDeictic).toBe(true);
+      expect(classify("correggilo", {}, { locales: ["it"] }).facts.hasDeictic).toBe(true);
+      expect(classify("fallo", {}, { locales: ["it"] }).facts.hasDeictic).toBe(true);
     });
     it("no deictic for a clear referent", () => {
       expect(classify("change the README title").facts.hasDeictic).toBe(false);
@@ -82,21 +86,26 @@ describe("triage.classify (pure, no I/O)", () => {
 
   describe("band: REQUIRE", () => {
     it("fires for short deictic with no known antecedent", () => {
-      const r = classify("sistemalo", f({ deicticAntecedentInLast3: false }));
+      const r = classify("fix it", f({ deicticAntecedentInLast3: false }));
       expect(r.band).toBe("REQUIRE");
       expect(r.risk).toBe("medium");
     });
     it("does NOT fire when an antecedent is present", () => {
-      expect(classify("sistemalo", f({ deicticAntecedentInLast3: true })).band).not.toBe("REQUIRE");
+      expect(classify("fix it", f({ deicticAntecedentInLast3: true })).band).not.toBe("REQUIRE");
     });
     it("does NOT fire for a long prompt", () => {
-      const long = "sistemalo per favore quando puoi in tutti i modi possibili grazie";
+      const long = "fix it carefully across all modules right now please";
       expect(classify(long, f({ deicticAntecedentInLast3: false })).band).not.toBe("REQUIRE");
+    });
+    it("honors custom clarifyDeicticTokens limit", () => {
+      const prompt = "please fix this now"; // length 19 -> 4 tokens
+      expect(classify(prompt, f({ deicticAntecedentInLast3: false }), { clarifyDeicticTokens: 4 }).band).toBe("PASS");
+      expect(classify(prompt, f({ deicticAntecedentInLast3: false }), { clarifyDeicticTokens: 5 }).band).toBe("REQUIRE");
     });
   });
 
   describe("band: NUDGE", () => {
-    it("fires when structured analysis artifact exists and HTML is missing (both known)", () => {
+    it("fires when structured analysis artifact exists and HTML is missing", () => {
       const r = classify("analyze rate limiting tradeoffs", f({
         artifactHasStructuredAnalysis: true,
         artifactMissingHtml: true,
@@ -125,13 +134,11 @@ describe("triage.classify (pure, no I/O)", () => {
       expect(r.intent).toBe("add");
       expect(r.risk).toBe("high");
     });
-    it("does NOT fire for a trivial (non-substantive) src change", () => {
+    it("does NOT fire for a trivial change", () => {
       expect(classify("add caching", f({ srcChangedWithoutSpec: true, substantive: false })).band).not.toBe("GATE");
     });
-    it("does NOT fire when the change is not flagged substantive-src-without-spec", () => {
+    it("does NOT fire when srcChangedWithoutSpec is false or substance is null", () => {
       expect(classify("add caching", f({ srcChangedWithoutSpec: false, substantive: true })).band).not.toBe("GATE");
-    });
-    it("does NOT fire when substance is unknown (fail-open)", () => {
       expect(classify("add caching", f({ srcChangedWithoutSpec: true, substantive: null })).band).not.toBe("GATE");
     });
   });
@@ -141,12 +148,12 @@ describe("triage.classify (pure, no I/O)", () => {
       expect(classify("add a handler").band).toBe("PASS");
     });
     it("plain greeting stays PASS", () => {
-      expect(classify("ciao").band).toBe("PASS");
+      expect(classify("hello").band).toBe("PASS");
     });
   });
 
   it("priority: GATE wins over REQUIRE and NUDGE", () => {
-    const r = classify("sistemalo analyze", f({
+    const r = classify("fix it analyze", f({
       deicticAntecedentInLast3: false,
       artifactHasStructuredAnalysis: true,
       artifactMissingHtml: true,
@@ -164,7 +171,7 @@ describe("triage.classify (pure, no I/O)", () => {
   });
 
   it("returns the documented result shape", () => {
-    const r: ClassificationResult = classify("ciao");
+    const r: ClassificationResult = classify("hello");
     expect(Object.keys(r).sort()).toEqual(["band", "confidence", "facts", "intent", "risk"]);
   });
 });
@@ -173,29 +180,27 @@ describe("triage.confidence — G-2", () => {
   it("explicit English deictic yields high confidence", () => {
     expect(classify("fix it", { deicticAntecedentInLast3: false }).confidence).toBe("high");
   });
-  it("whitelist clitic yields high confidence", () => {
-    expect(classify("fallo", { deicticAntecedentInLast3: false }).confidence).toBe("high");
-  });
-  it("suffix-only Italian clitic yields low confidence", () => {
-    expect(classify("sistemalo", { deicticAntecedentInLast3: false }).confidence).toBe("low");
+  it("Italian whitelist clitic yields high confidence and suffix-only yields low confidence when locale `it` enabled", () => {
+    expect(classify("fallo", { deicticAntecedentInLast3: false }, { locales: ["it"] }).confidence).toBe("high");
+    expect(classify("sistemalo", { deicticAntecedentInLast3: false }, { locales: ["it"] }).confidence).toBe("low");
   });
   it("NUDGE from artifact facts yields high confidence", () => {
     expect(classify("analyze limits", { artifactHasStructuredAnalysis: true, artifactMissingHtml: true }).confidence).toBe("high");
   });
   it("PASS and GATE always high", () => {
-    expect(classify("ciao").confidence).toBe("high");
+    expect(classify("hello").confidence).toBe("high");
     expect(classify("add caching", { srcChangedWithoutSpec: true, substantive: true }).confidence).toBe("high");
   });
 });
 
 describe("triage.classifyOpen — fail-open (G-2)", () => {
   it("low-confidence band collapses to PASS when failure-mode band is listed", () => {
-    const r = classifyOpen("sistemalo", { deicticAntecedentInLast3: false }, { failOpenBands: ["NUDGE", "REQUIRE"] });
+    const r = classifyOpen("sistemalo", { deicticAntecedentInLast3: false }, { failOpenBands: ["NUDGE", "REQUIRE"], locales: ["it"] });
     expect(r.band).toBe("PASS");
     expect(r.confidence).toBe("low");
   });
-  it("low-confidence REQUIRE is not collapsed by default (fail-closed: clarification has near-zero cost)", () => {
-    const r = classifyOpen("sistemalo", { deicticAntecedentInLast3: false });
+  it("low-confidence REQUIRE is not collapsed by default", () => {
+    const r = classifyOpen("sistemalo", { deicticAntecedentInLast3: false }, { locales: ["it"] });
     expect(r.band).toBe("REQUIRE");
     expect(r.confidence).toBe("low");
   });
@@ -204,15 +209,15 @@ describe("triage.classifyOpen — fail-open (G-2)", () => {
     expect(r.band).toBe("REQUIRE");
     expect(r.confidence).toBe("high");
   });
-  it("deterministic NUDGE stays NUDGE (artifact facts are hard, not heuristic)", () => {
+  it("deterministic NUDGE stays NUDGE", () => {
     const r = classifyOpen("analyze rate limiting", { artifactHasStructuredAnalysis: true, artifactMissingHtml: true });
     expect(r.band).toBe("NUDGE");
     expect(r.confidence).toBe("high");
   });
   it("a plugged stage-2 resolver arbitrates a low-confidence REQUIRE", () => {
-    const refused = classifyOpen("sistemalo", { deicticAntecedentInLast3: false }, { stage2: () => false });
+    const refused = classifyOpen("sistemalo", { deicticAntecedentInLast3: false }, { locales: ["it"], stage2: () => false });
     expect(refused.band).toBe("PASS");
-    const confirmed = classifyOpen("sistemalo", { deicticAntecedentInLast3: false }, { stage2: () => true });
+    const confirmed = classifyOpen("sistemalo", { deicticAntecedentInLast3: false }, { locales: ["it"], stage2: () => true });
     expect(confirmed.band).toBe("REQUIRE");
     expect(confirmed.confidence).toBe("high");
   });
@@ -223,14 +228,12 @@ describe("triage.runStage2Budgeted — stage-2 seam", () => {
     const res = await runStage2Budgeted(undefined, { prompt: "x", band: "REQUIRE", facts: classify("x").facts });
     expect(res).toEqual({ decision: null, attempts: 0, timedOut: false });
   });
-  it("calls classifier once and returns the decision", async () => {
-    const classifier = () => true;
-    const res = await runStage2Budgeted(classifier, { prompt: "x", band: "REQUIRE", facts: classify("x").facts });
+  it("calls classifier once and clears timeout cleanly on success", async () => {
+    const res = await runStage2Budgeted(() => true, { prompt: "x", band: "REQUIRE", facts: classify("x").facts }, { timeoutMs: 500 });
     expect(res).toEqual({ decision: true, attempts: 1, timedOut: false });
   });
-  it("returns null on throw (fail-open)", async () => {
-    const classifier = () => { throw new Error("fail"); };
-    const res = await runStage2Budgeted(classifier, { prompt: "x", band: "REQUIRE", facts: classify("x").facts });
+  it("returns null on throw or timeout", async () => {
+    const res = await runStage2Budgeted(() => { throw new Error("fail"); }, { prompt: "x", band: "REQUIRE", facts: classify("x").facts });
     expect(res).toEqual({ decision: null, attempts: 1, timedOut: true });
   });
 });

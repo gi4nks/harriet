@@ -1,6 +1,11 @@
-import { existsSync as nodeExistsSync, mkdirSync as nodeMkdirSync, appendFileSync as nodeAppendFileSync, readFileSync as nodeReadFileSync } from "fs";
-import { dirname } from "path";
-import { homedir } from "os";
+import {
+  appendFileSync as nodeAppendFileSync,
+  existsSync as nodeExistsSync,
+  mkdirSync as nodeMkdirSync,
+  readFileSync as nodeReadFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { resolveStateDir } from "../config/paths.js";
 import type { TurnFacts } from "./triage.js";
 
 export interface LedgerRecord {
@@ -31,13 +36,11 @@ export const defaultLedgerIo: LedgerIo = {
   readFileSync: (p) => nodeReadFileSync(p, "utf8"),
 };
 
-const DEFAULT_BASE_DIR = () => `${homedir()}/.harriet/ledger`;
-
-export function ledgerFilePath(baseDir: string = DEFAULT_BASE_DIR(), date: Date = new Date()): string {
+export function ledgerFilePath(baseDir: string = resolveStateDir(), date: Date = new Date()): string {
   const y = date.getUTCFullYear();
   const m = String(date.getUTCMonth() + 1).padStart(2, "0");
   const d = String(date.getUTCDate()).padStart(2, "0");
-  return `${baseDir}/${y}-${m}-${d}.jsonl`;
+  return join(baseDir, `${y}-${m}-${d}.jsonl`);
 }
 
 function isRecord(v: unknown): v is LedgerRecord {
@@ -116,7 +119,7 @@ export function getOutcomeClosure(io: LedgerIo, path: string, opts: ClosureOptio
   const classifier = opts.classify ?? computeOutcome;
   const rows = readRows(io, path);
   const resolved = new Set(
-    rows.filter((r) => r.session === opts.session && r.outcome !== undefined && r.rule_id).map((r) => r.rule_id as string)
+    rows.filter((r) => r.session === opts.session && r.outcome !== undefined && r.rule_id).map((r) => r.rule_id as string),
   );
   const emitted: LedgerRecord[] = [];
   const pending = new Set<string>();
@@ -156,7 +159,7 @@ export function compileOpenState(rows: LedgerRecord[], opts: OpenStateOptions): 
   const filesInFlight = new Set<string>();
   for (const r of sessionRows) {
     if (r.event === "tool_result" && r.tool) {
-      if (/\.(ts|tsx|js|md)$/.test(r.tool) || r.tool.includes("/")) filesInFlight.add(r.tool);
+      if (/\.(ts|tsx|js|md|py|go|rs)$/.test(r.tool) || r.tool.includes("/")) filesInFlight.add(r.tool);
     }
   }
   const tasks: string[] = [];
@@ -167,4 +170,45 @@ export function compileOpenState(rows: LedgerRecord[], opts: OpenStateOptions): 
   const summary = tasks.length ? tasks.join(" · ") : "no open obligations";
   if (summary.length <= limit) return summary;
   return summary.slice(0, limit).trimEnd() + "…";
+}
+
+export interface LedgerSummary {
+  total: number;
+  passes: number;
+  interventions: number;
+  bytesInjected: number;
+  byHost: Record<string, number>;
+  byAction: Record<string, number>;
+  byRule: Record<string, number>;
+}
+
+export function summarizeLedger(rows: readonly LedgerRecord[]): LedgerSummary {
+  const byHost: Record<string, number> = {};
+  const byAction: Record<string, number> = {};
+  const byRule: Record<string, number> = {};
+  let passes = 0;
+  let interventions = 0;
+  let bytesInjected = 0;
+
+  for (const row of rows) {
+    byHost[row.host] = (byHost[row.host] ?? 0) + 1;
+    byAction[row.action] = (byAction[row.action] ?? 0) + 1;
+    bytesInjected += row.bytes_injected ?? 0;
+    if (row.action === "pass") {
+      passes++;
+    } else {
+      interventions++;
+      if (row.rule_id) byRule[row.rule_id] = (byRule[row.rule_id] ?? 0) + 1;
+    }
+  }
+
+  return {
+    total: rows.length,
+    passes,
+    interventions,
+    bytesInjected,
+    byHost,
+    byAction,
+    byRule,
+  };
 }

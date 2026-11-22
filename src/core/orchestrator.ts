@@ -1,10 +1,11 @@
-import { classifyOpen, type Band, type FactInput } from "./triage.js";
+import { DEFAULT_CONFIG } from "../config/schema.js";
+import { classifyOpen, type Band, type FactInput, type Locale } from "./triage.js";
 import { evaluate, evaluateTool, type Action, type HostId, type Rule, type ToolFacts } from "./policy.js";
 import { resolveRuleSource } from "./rule-source.js";
 import { appendRow, type LedgerIo, type LedgerRecord } from "./ledger.js";
 
-const DEFAULT_MAX_CONTINUATIONS = 1;
-export const DEFAULT_NUDGE_BUDGET = 500;
+const DEFAULT_MAX_CONTINUATIONS = DEFAULT_CONFIG.limits.maxContinuations;
+export const DEFAULT_NUDGE_BUDGET = DEFAULT_CONFIG.limits.nudgeBudgetBytes;
 
 export interface TurnEvent {
   event?: "prompt" | "stop";
@@ -20,7 +21,9 @@ export interface RunTurnDeps {
   rules?: Rule[];
   rulesSource?: string;
   budgets?: { maxContinuations?: number; nudgeBytes?: number };
-  /** Observe candidate actions without applying them (Part F P0). */
+  locales?: readonly Locale[];
+  clarifyDeicticTokens?: number;
+  /** Observe candidate actions without applying them. */
   observeOnly?: boolean;
   ledger?: { io: LedgerIo; path: string; now: string };
   sink?: (row: LedgerRecord) => void;
@@ -47,7 +50,12 @@ function resolveRules(deps: RunTurnDeps): Rule[] {
   return [];
 }
 
-function baseRow(ts: string, event: TurnEvent, band: Band, extra: { action: string; rule_id?: string; bytes_injected?: number }): LedgerRecord {
+function baseRow(
+  ts: string,
+  event: TurnEvent,
+  band: Band,
+  extra: { action: string; rule_id?: string; bytes_injected?: number },
+): LedgerRecord {
   const row: LedgerRecord = {
     ts,
     host: event.host,
@@ -62,13 +70,15 @@ function baseRow(ts: string, event: TurnEvent, band: Band, extra: { action: stri
 }
 
 function actionTextBytes(action: Action): number {
-  // Adapters send text when present and otherwise send the text reference.
   return new TextEncoder().encode(action.text ?? action.textRef ?? "").byteLength;
 }
 
 export function runTurn(event: TurnEvent, deps: RunTurnDeps = {}): TurnOutcome {
   const rules = resolveRules(deps);
-  const { band, facts } = classifyOpen(event.prompt, event.facts ?? {});
+  const { band, facts } = classifyOpen(event.prompt, event.facts ?? {}, {
+    locales: deps.locales,
+    clarifyDeicticTokens: deps.clarifyDeicticTokens,
+  });
   const actions = evaluate(band, facts, rules, {
     sessionId: event.session,
     turnId: event.turnId,
@@ -81,7 +91,7 @@ export function runTurn(event: TurnEvent, deps: RunTurnDeps = {}): TurnOutcome {
   const nudgeBudget = deps.budgets?.nudgeBytes ?? DEFAULT_NUDGE_BUDGET;
   const spent = (facts.sessionHistory ?? []).reduce(
     (sum, r) => (r.action === "inject_nudge" || r.action === "inject_context" ? sum + (r.bytes_injected ?? 0) : sum),
-    0
+    0,
   );
   const allowed: Action[] = [];
   let kept = 0;

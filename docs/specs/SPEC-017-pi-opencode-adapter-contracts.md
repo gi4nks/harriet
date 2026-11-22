@@ -3,122 +3,76 @@
 - **ID**: SPEC-017
 - **Cluster**: Adapters
 - **Status**: Implemented
-- **Date**: 2026-10-19
-- **Source**: reverse-engineered from `src/adapters/pi.ts`, `src/adapters/opencode.ts`, and their tests
+- **Date**: 2026-11-21
+- **Source**: verified from `src/adapters/pi.ts`, `src/adapters/opencode.ts`, and their tests
 
 ## 1. Purpose
 
-Record how Pi and OpenCode events map to Harriet's shared host policy pipeline
-and where host response semantics differ. These contracts are code-level
-adapter behavior; they do not certify compatibility with every upstream host
-version.
+Map Pi and OpenCode plugin events into Harriet's policy layer with full parity
+for deduplication, stateful loop-breaking, and verification tracking.
 
 ## 2. Scope
 
-- **In scope**: registered events, prompt/tool decision translation, policy
-  configuration lookup, session/context callbacks, and inert or optional hooks.
-- **Out of scope**: shared condition/action semantics (SPEC-015), global and
-  project configuration format (SPEC-014), persistent ledger semantics
-  (SPEC-016), and Codex JSON serialization (SPEC-013).
-- **Entry points**: `registerPiExtension` and `createHarriet`.
+- **In scope**: `registerPiExtension`, `createPiExtension`, `createHarriet`, and
+  `createOpenCodePlugin` event handlers and response shapes.
+- **Out of scope**: host internal plugin loader internals.
+- **Entry points**: `registerPiExtension`, `createPiExtension`, `createHarriet`, `createOpenCodePlugin`.
 
 ## 3. Data Model
 
-- Pi receives prompt/tool event values through `PiEvent` and optional `PiCtx`
-  (`src/adapters/pi.ts:8-22`). Dependencies include rules/CWD, fact collection,
-  session lookup, budgets, and sinks (`src/adapters/pi.ts:28-44`).
-- OpenCode uses input/output shapes for chat, tool, compaction, permission, and
-  idle events (`src/adapters/opencode.ts:8-44`).
-- Both adapters load global and project rules using `loadRuleConfig` unless an
-  explicit `rules` array is provided (`src/adapters/pi.ts:43-50`,
-  `src/adapters/opencode.ts:46-54`).
+- Both adapters load layered configuration via `loadHarrietConfig` (`locales`, `limits`, `mode`)
+  when explicit `rules` are omitted.
+- Injected markers use `[harriet:<ruleId>]` (and `customType: "harriet"` on Pi `before_agent_start`).
 
 ## 4. Flows
 
-### 4.1 Pi
-
-1. `input` and `before_agent_start` invoke the shared prompt pipeline and
-   return transformed prompt text or a display message when actions exist
-   (`src/adapters/pi.ts:57-77`).
-2. `tool_call` invokes the shared tool pipeline; deny returns
-   `{ block: true, reason }`, and a configured rewrite mutates the input
-   (`src/adapters/pi.ts:79-90`).
-3. `tool_result` delegates to the supplied callback.
-4. `agent_settled` checks idleness, evaluates outstanding stop rules, and
-   delivers a follow-up message for a stop veto (`src/adapters/pi.ts:92-107`).
-5. `session_before_compact` returns the optional core summary
-   (`src/adapters/pi.ts:109`).
-
-### 4.2 OpenCode
-
-1. `chat.message` appends supplied open obligations, evaluates the prompt, and
-   appends selected action text to output parts (`src/adapters/opencode.ts:61-76`).
-2. `tool.execute.before` evaluates the tool; denial throws, while a configured
-   rewrite mutates the output arguments (`src/adapters/opencode.ts:78-90`).
-3. `tool.execute.after`, compaction, and `session.idle` delegate to optional
-   callbacks (`src/adapters/opencode.ts:92-109`).
-4. `permission.ask` is a no-op unless the integration marks that capability
-   live (`src/adapters/opencode.ts:101-105`).
+1. **Pi (`registerPiExtension` / `createPiExtension`)**:
+   - Shares an in-process session `emitted` set merged with `emittedFromHistory` across `input`
+     and `before_agent_start` so the same prompt nudge never fires twice in one session.
+   - `tool_call` passes normalized tool name plus `sameFailureCount`, `editsSinceTest`, and
+     `permission_mode` so `loop-break` enforces cleanly.
+   - `agent_settled` runs `runTurn` with `event: "stop"` when idle.
+   - `createPiExtension` wires `HostRuntime` directly for automatic `tool_result` ledger recording,
+     test verification, and compaction state restoration.
+2. **OpenCode (`createHarriet` / `createOpenCodePlugin`)**:
+   - `tool.execute.before` never invokes prompt `collect()` (no Git subprocesses on tool gates).
+   - `createOpenCodePlugin` wires `HostRuntime` directly across `chat.message`, `tool.execute.before`,
+     `tool.execute.after`, `experimental.session.compacting`, and `session.idle`.
+   - `permission.ask` remains a safe inert no-op.
 
 ## 5. Invariants & Business Rules
 
-- Both adapters use the shared policy core; their response/application
-  semantics are host-specific.
-- If explicit rules are supplied, they are used directly. Otherwise rules are
-  loaded from built-ins, global configuration, and the configured project
-  `cwd` (SPEC-014).
-- The adapter defaults `cwd` to `process.cwd()`; integrations must supply the
-  active project directory when the process directory differs.
-- A `gate_deny` blocks a tool call in both adapter code paths; prompt nudges
-  are context/message transformations rather than hard tool blocks.
-- Pi's settled-turn stop handling is a follow-up message. OpenCode has no
-  Codex-style Stop continuation in this adapter contract.
-- `permission.ask` does not mutate output in the current implementation.
-- Unit tests of the adapter functions do not prove the upstream host invokes
-  these events or honors their returned values.
+- Prompt nudges emitted on `input` are deduplicated before `before_agent_start`.
+- Tool gate checks must never invoke Git status/diff subprocesses.
 
-## 6. UI / UX Surface
+## 6. Operator Surface
 
-No Harriet UI is defined. Pi may display a custom message; OpenCode receives
-updated parts, errors, or context through its plugin callbacks.
+Installable examples live at `docs/examples/opencode-plugin.ts` and `docs/examples/pi-extension.ts`.
 
 ## 7. Acceptance Criteria (Given/When/Then)
 
-- **G1 — Pi prompt action:** Given a prompt rule matches, when Pi emits `input`,
-  then the adapter returns transformed text containing the rule marker.
-- **G2 — Pi tool denial:** Given a tool rule produces `gate_deny`, when Pi
-  emits `tool_call`, then the result blocks the call with its reason.
-- **G3 — Pi active turn:** Given a stop rule matches while the agent is not
-  idle, when `agent_settled` fires, then no follow-up is sent.
-- **G4 — OpenCode prompt action:** Given a prompt action is selected, when
-  `chat.message` runs, then its marked text is appended to output parts.
-- **G5 — OpenCode tool denial:** Given a matching gate rule, when
-  `tool.execute.before` runs, then the adapter throws the denial reason.
-- **G6 — Project policy path:** Given a project policy and explicit adapter
-  `cwd`, when either adapter evaluates an event, then that project's rules are
-  loaded and applied.
-- **G7 — Inert permission hook:** Given `permissionAskLive` is false, when
-  OpenCode emits `permission.ask`, then the adapter leaves output unchanged.
+- **G1 — Pi session dedupe:** Given a session-scoped prompt nudge emitted during `input`,
+  when `before_agent_start` runs for the same turn/session, then it does not re-emit the nudge.
+- **G2 — Pi tool loop-break:** Given `sameFailureCount: 3` (via `toolFacts` or `HostRuntime`),
+  when Pi emits `tool_call` for `Bash`, then `{ block: true, reason }` is returned.
+- **G3 — OpenCode no-Git tool gate:** Given a `collect` spy and `tool.execute.before`,
+  when OpenCode evaluates a tool call, then `collect` is not invoked.
+- **G4 — Batteries-included factories:** Given `createPiExtension` or `createOpenCodePlugin`
+  recording 3 failed `Bash` runs, when the 4th run begins, then both block with `loop-break`.
 
 ## 8. Key Implementation Map
 
 | Concern | File(s) |
 |---|---|
-| Pi extension event mapping | `src/adapters/pi.ts` |
-| OpenCode plugin event mapping | `src/adapters/opencode.ts` |
-| Project policy loading | `src/config/rules.ts` |
-| Regression tests | `src/adapters/pi.test.ts`, `src/adapters/opencode.test.ts` |
+| Pi adapter | `src/adapters/pi.ts` |
+| OpenCode adapter | `src/adapters/opencode.ts` |
+| Canonical runtime | `src/runtime/host-runtime.ts` |
+| Tests | `src/adapters/pi.test.ts`, `src/adapters/opencode.test.ts` |
 
 ## 9. Open Questions / Discrepancies
 
-- Real host-version compatibility must be verified against each supported Pi
-  and OpenCode version; current tests use adapter-level fixtures.
-- OpenCode's permission hook is intentionally inert in this adapter until the
-  host capability is confirmed by the integration.
+- Real upstream host behavior should still be verified whenever host plugin APIs evolve.
 
 ## 10. Related
 
-- SPEC-013 Codex hook response protocol.
-- SPEC-014 shared policy configuration.
-- SPEC-015 shared host policy pipeline.
-- SPEC-016 ledger and fact persistence.
+- SPEC-014 configuration, SPEC-015 policy pipeline, SPEC-019 HostRuntime.

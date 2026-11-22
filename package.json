@@ -1,20 +1,80 @@
 {
   "name": "harriet",
   "version": "0.1.0",
+  "description": "Deterministic, cross-host policy guardrails and stateful verification hooks for coding agents.",
   "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "ai-agents",
+    "coding-agents",
+    "guardrails",
+    "policy-engine",
+    "hooks",
+    "claude-code",
+    "codex",
+    "opencode",
+    "pi",
+    "antigravity"
+  ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./config": {
+      "types": "./dist/config/rules.d.ts",
+      "default": "./dist/config/rules.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime/host-runtime.d.ts",
+      "default": "./dist/runtime/host-runtime.js"
+    },
+    "./adapters/codex": {
+      "types": "./dist/adapters/codex.d.ts",
+      "default": "./dist/adapters/codex.js"
+    },
+    "./adapters/claude-code": {
+      "types": "./dist/adapters/claude-code.d.ts",
+      "default": "./dist/adapters/claude-code.js"
+    },
+    "./adapters/antigravity": {
+      "types": "./dist/adapters/antigravity.d.ts",
+      "default": "./dist/adapters/antigravity.js"
+    },
+    "./adapters/opencode": {
+      "types": "./dist/adapters/opencode.d.ts",
+      "default": "./dist/adapters/opencode.js"
+    },
+    "./adapters/pi": {
+      "types": "./dist/adapters/pi.d.ts",
+      "default": "./dist/adapters/pi.js"
+    }
+  },
   "bin": {
     "harriet": "./dist/cli/harriet.js"
   },
+  "files": [
+    "dist",
+    "templates",
+    "docs/examples",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
   "scripts": {
     "test": "npm run build && vitest run && node --test scripts/release.test.mjs",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc --noEmit",
-    "build": "tsc && chmod +x dist/cli/harriet.js",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli/harriet.js",
     "version:check": "node scripts/check-version.mjs",
+    "commits:check": "npm run build && node scripts/check-commits.mjs",
+    "release:notes": "npm run build && node scripts/release-notes.mjs",
     "release:bootstrap": "npm run build && node scripts/release.mjs --bootstrap",
     "release:dry-run": "npm run build && node scripts/release.mjs --dry-run",
     "release:apply": "npm run build && node scripts/release.mjs --apply"

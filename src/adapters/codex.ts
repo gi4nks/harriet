@@ -1,7 +1,9 @@
-import { runTurn, runTool } from "../core/orchestrator.js";
-import { ENFORCEMENT, emittedFromHistory, type Action, type Rule, type Strength } from "../core/policy.js";
+import { invalidateFactsCache, defaultCacheIo, type CacheIo } from "../core/facts-cache.js";
 import { appendRow, defaultLedgerIo, recordToolResult, type LedgerIo } from "../core/ledger.js";
-import type { FactInput } from "../core/triage.js";
+import { runTool, runTurn } from "../core/orchestrator.js";
+import { ENFORCEMENT, emittedFromHistory, type Action, type Rule, type Strength } from "../core/policy.js";
+import { isTestCommand } from "../core/test-commands.js";
+import type { FactInput, Locale } from "../core/triage.js";
 
 export type CodexEvent =
   | "prompt"
@@ -37,9 +39,14 @@ export interface AdapterDeps {
   now?: string;
   collect?: (payload: CodexPayload, event?: CodexEvent) => FactInput;
   stopContinuations?: number;
-  budgets?: { maxContinuations?: number };
+  budgets?: { maxContinuations?: number; nudgeBytes?: number };
+  locales?: readonly Locale[];
+  clarifyDeicticTokens?: number;
+  testCommandPatterns?: readonly string[];
   openState?: (session: string) => string | undefined;
   ledger?: { io?: LedgerIo; path: string; now?: string };
+  cachePath?: string;
+  cacheIo?: CacheIo;
   observeOnly?: boolean;
 }
 
@@ -55,8 +62,12 @@ function coreDeps(deps: AdapterDeps) {
   return {
     rules: deps.rules,
     rulesSource: deps.rulesSource,
-    ledger: deps.ledger ? { io: deps.ledger.io ?? defaultLedgerIo, path: deps.ledger.path, now: deps.ledger.now ?? new Date().toISOString() } : undefined,
+    ledger: deps.ledger
+      ? { io: deps.ledger.io ?? defaultLedgerIo, path: deps.ledger.path, now: deps.ledger.now ?? new Date().toISOString() }
+      : undefined,
     budgets: deps.budgets,
+    locales: deps.locales,
+    clarifyDeicticTokens: deps.clarifyDeicticTokens,
     observeOnly: deps.observeOnly,
   };
 }
@@ -69,38 +80,31 @@ function normalizedToolName(name: string): string {
   return name.toLowerCase().replace(/^(apply_patch|write|edit)$/, "edit");
 }
 
-function isTestCommand(command: unknown): command is string {
-  if (typeof command !== "string") return false;
-  return /(?:^|[\s;&|])(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?=$|[\s;&|:]|\/)/i.test(command)
-    || /(?:^|[\s;&|])npx\s+(?:vitest|jest|playwright)(?:\s|$)/i.test(command)
-    || /(?:^|[\s;&|])(?:pytest|nosetests)(?:\s|$)/i.test(command)
-    || /(?:^|[\s;&|])(?:go\s+test|cargo\s+test)(?:\s|$)/i.test(command)
-    || /(?:^|[\s;&|])make\s+(?:-C\s+\S+\s+)?(?:[\w.-]+[-_])?test(?:[-_:][\w.-]+)?(?=$|[\s;&|])/i.test(command);
-}
-
-function actionToStdout(a: Action, host: "codex"): CodexStdout | null {
-  const strength = ENFORCEMENT[a.kind][host];
-  if (strength === "block") {
-    if (a.kind === "gate_rewrite") return { kind: "rewrite", input: {} };
-    return { kind: "block", reason: a.reason ?? `[harness:${a.ruleId}]` };
-  }
-  if (strength === "anchor-nudge") {
-    const body = a.text ?? (a.textRef ? `see ${a.textRef}` : "");
-    return { kind: "context", text: `[harness:${a.ruleId}]${body ? " " + body : ""}` };
-  }
-  return null;
+function formatContextNudge(a: Action): string {
+  const body = a.text ?? (a.textRef ? `see ${a.textRef}` : "");
+  return `[harriet:${a.ruleId}]${body ? " " + body : ""}`;
 }
 
 function bestStdout(actions: Action[]): CodexStdout {
-  let best: { out: CodexStdout; rank: number } | null = null;
+  let blockBest: { out: CodexStdout; rank: number } | null = null;
+  const contexts: string[] = [];
+
   for (const a of actions) {
-    const out = actionToStdout(a, "codex");
-    if (!out) continue;
-    const rank = STRENGTH_RANK[ENFORCEMENT[a.kind].codex];
-    if (!best || rank < best.rank) best = { out, rank };
-    if (rank === 0) break;
+    const strength = ENFORCEMENT[a.kind].codex;
+    if (strength === "block") {
+      if (a.kind === "gate_rewrite" && a.rewrite) {
+        if (!blockBest) blockBest = { out: { kind: "rewrite", input: { [a.rewrite.key]: a.rewrite.value } }, rank: 0 };
+      } else {
+        return { kind: "block", reason: a.reason ?? `[harriet:${a.ruleId}]` };
+      }
+    } else if (strength === "anchor-nudge") {
+      contexts.push(formatContextNudge(a));
+    }
   }
-  return best?.out ?? { kind: "pass" };
+
+  if (blockBest && STRENGTH_RANK.block === blockBest.rank) return blockBest.out;
+  if (contexts.length > 0) return { kind: "context", text: contexts.join("\n") };
+  return { kind: "pass" };
 }
 
 export function handleCodexEvent(event: CodexEvent, payload: CodexPayload, deps: AdapterDeps): CodexStdout {
@@ -111,7 +115,7 @@ export function handleCodexEvent(event: CodexEvent, payload: CodexPayload, deps:
     const emitted = emittedFromHistory(facts.sessionHistory ?? []);
     const out = runTurn(
       { prompt: payload.prompt ?? "", host: "codex", session, turnId: turnId(payload), facts },
-      { ...coreDeps(deps), emitted }
+      { ...coreDeps(deps), emitted },
     );
     return bestStdout(out.actions);
   }
@@ -121,8 +125,16 @@ export function handleCodexEvent(event: CodexEvent, payload: CodexPayload, deps:
     const emitted = emittedFromHistory(facts.sessionHistory ?? []);
     const stopContinuations = deps.stopContinuations ?? (payload.stop_hook_active ? 1 : 0);
     const out = runTurn(
-      { event: "stop", prompt: payload.last_assistant_message ?? "", host: "codex", session, turnId: turnId(payload), facts, stopContinuations },
-      { ...coreDeps(deps), emitted }
+      {
+        event: "stop",
+        prompt: payload.last_assistant_message ?? "",
+        host: "codex",
+        session,
+        turnId: turnId(payload),
+        facts,
+        stopContinuations,
+      },
+      { ...coreDeps(deps), emitted },
     );
     return bestStdout(out.actions);
   }
@@ -133,8 +145,17 @@ export function handleCodexEvent(event: CodexEvent, payload: CodexPayload, deps:
     const f = deps.collect?.(payload, event) ?? {};
     const toolEmitted = emittedFromHistory(f.sessionHistory ?? []);
     const out = runTool(
-      { tool, args, host: "codex", session, turnId: turnId(payload), permission_mode: payload.permission_mode, sameFailureCount: f.sameFailureCount, editsSinceTest: f.editsSinceTest },
-      { ...coreDeps(deps), emitted: toolEmitted }
+      {
+        tool,
+        args,
+        host: "codex",
+        session,
+        turnId: turnId(payload),
+        permission_mode: payload.permission_mode,
+        sameFailureCount: f.sameFailureCount,
+        editsSinceTest: f.editsSinceTest,
+      },
+      { ...coreDeps(deps), emitted: toolEmitted },
     );
     return toolStdout(out.actions, args);
   }
@@ -146,6 +167,7 @@ export function handleCodexEvent(event: CodexEvent, payload: CodexPayload, deps:
   }
 
   if (event === "post_edit" || event === "post_bash") {
+    if (deps.cachePath) invalidateFactsCache(deps.cachePath, deps.cacheIo ?? defaultCacheIo);
     if (!deps.ledger) return { kind: "pass" };
     const tool = normalizedToolName(payload.tool_name ?? (event === "post_bash" ? "Bash" : "edit"));
     const failed = payload.success === false || payload.is_error === true || payload.error !== undefined;
@@ -159,7 +181,7 @@ export function handleCodexEvent(event: CodexEvent, payload: CodexPayload, deps:
       signature: failed ? payload.error ?? payload.tool_output ?? "tool failed" : undefined,
       now,
     });
-    if (event === "post_bash" && !failed && isTestCommand(payload.tool_input?.command)) {
+    if (event === "post_bash" && !failed && isTestCommand(payload.tool_input?.command, deps.testCommandPatterns)) {
       appendRow(io, deps.ledger.path, {
         ts: now,
         host: "codex",
@@ -175,7 +197,6 @@ export function handleCodexEvent(event: CodexEvent, payload: CodexPayload, deps:
     return { kind: "pass" };
   }
 
-  // interrupt: pass-by-default (I-3).
   return { kind: "pass" };
 }
 
@@ -186,7 +207,7 @@ function toolStdout(actions: Action[], args: Record<string, unknown>): CodexStdo
     if (a.kind === "gate_deny") deny = a;
     else if (a.kind === "gate_rewrite") rw = a;
   }
-  if (deny) return { kind: "block", reason: deny.reason ?? `[harness:${deny.ruleId}]` };
+  if (deny) return { kind: "block", reason: deny.reason ?? `[harriet:${deny.ruleId}]` };
   if (rw?.rewrite) return { kind: "rewrite", input: { ...args, [rw.rewrite.key]: rw.rewrite.value } };
   return { kind: "pass" };
 }
@@ -212,18 +233,20 @@ export function serializeCodex(out: CodexStdout, event: CodexEvent = "prompt"): 
     case "block":
       return { stdout: JSON.stringify({ decision: "block", reason: out.reason }), exitCode: 0 };
     case "context":
-      // PostCompact only accepts common output fields. Codex re-injects context
-      // through SessionStart(source=compact), so this legacy event must pass.
       if (event === "post_compact") {
         return { stdout: "{}", exitCode: 0 };
       }
-      // Stop only accepts the common hook output shape. A context nudge at this
-      // boundary must become a continuation prompt, not hookSpecificOutput.
       if (event === "stop") {
         return { stdout: JSON.stringify({ decision: "block", reason: out.text }), exitCode: 0 };
       }
-      return { stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: hookEventName(event), additionalContext: out.text } }), exitCode: 0 };
+      return {
+        stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: hookEventName(event), additionalContext: out.text } }),
+        exitCode: 0,
+      };
     case "rewrite":
-      return { stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: hookEventName(event), permissionDecision: "allow", updatedInput: out.input } }), exitCode: 0 };
+      return {
+        stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: hookEventName(event), permissionDecision: "allow", updatedInput: out.input } }),
+        exitCode: 0,
+      };
   }
 }

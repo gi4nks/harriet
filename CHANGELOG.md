@@ -7,10 +7,25 @@ All notable changes to Harriet are documented here. This project follows
 ## [Unreleased]
 
 ### Added
-- Gitea Actions CI with the same quality gates and release-tag validation as GitHub Actions.
-- Semantic versioning release workflow based on Conventional Commits.
+- **Claude Code adapter (`src/adapters/claude-code.ts`)** and **native Antigravity adapter (`src/adapters/antigravity.ts`)**, plus ready-to-use hook examples under `docs/examples/`.
+- **Canonical `HostRuntime` (`src/runtime/host-runtime.ts`)** unifying stateful verification, loop breaking, fact caching, and JSONL ledger tracking across hosts, including `createOpenCodePlugin` and `createPiExtension` factories.
+- **Declarative YAML/JSON configuration (`harriet.yaml` / `.harriet.json`)** with a zero-dependency block+flow YAML parser (`src/config/yaml.ts`), strict schema validation, and composable presets (`safety`, `verification`, and opt-in `spec-driven`, `clarify`, `artifacts`).
+- **XDG-aware configuration, state, and user-scoped cache paths** (`src/config/paths.ts`) with `HARRIET_CONFIG`, `HARRIET_HOME`, `HARRIET_STATE_DIR`, and `HARRIET_CACHE_DIR` overrides.
+- **Configurable project detection & limits**: configurable `paths.{source,tests,specs,changelog}`, `detection.{locales,substantiveDiffLines,testCommands}`, `limits`, and per-rule `allowBypassPermissions`.
+- **Developer CLI DX commands**: `harriet init`, `harriet eval`, `harriet doctor`, `harriet stats`, `--help`, `--version`, `--json` output, and `--host` selection on `harriet on`.
+- **GitHub Release & SemVer CI automation** (`.github/workflows/release.yml`, `scripts/check-commits.mjs`, `scripts/release-notes.mjs`): enforces Conventional Commits on PR titles and pushed commits in CI, extracts release notes from `CHANGELOG.md`, and publishes GitHub Releases with tarball and SHA-256 assets on `vX.Y.Z` tag pushes.
+- **Open-source community files**: `CONTRIBUTING.md`, `SECURITY.md`, GitHub issue/PR templates, and `npm pack --dry-run` verification in CI.
+
+### Changed
+- **Focused Harriet on Host Policy Guardrails** (split out the experimental embedded goal engine onto branch `backup/embedded-engine-wip` and removed private lab hosts/references).
+- **Neutralized default policy**: `safety` + `verification` presets are active by default; spec-driven, deictic clarification, HTML artifact nudges, and Italian NLP patterns (`locales: ["it"]`) are now opt-in.
+- Standardized injected rule tags on `[harriet:<ruleId>]` and Pi custom message type on `harriet`; renamed `deny-secrets` to `deny-destructive-shell` with expanded destructive command patterns.
 
 ### Fixed
+- **`# extends: defaults` header bug**: recognized anywhere in leading comments instead of failing silently when preceded by another comment line.
+- **`bypassPermissions` handling**: evaluated before category winner selection and respected per rule (`allow_bypass_permissions: false` keeps `loop-break` active).
+- **Facts cache staleness**: added `factsCacheTtlMs` expiration, ledger byte-size mismatch checks, and explicit cache invalidation on `post_tool` / `post_bash` / `post_edit`.
+- **Codex multi-nudge delivery & CLI diagnostics**: merged multiple allowed nudges in a single `additionalContext` response and surfaced invalid config/JSON diagnostics on `stderr` while keeping fail-open `{}` on `stdout`.
+- **Pi & OpenCode adapter parity**: fixed Pi session deduplication across `input` and `before_agent_start`, forwarded tool failure/edit counts to `tool_call`, passed `event: "stop"` on `agent_settled`, and removed redundant prompt `collect` calls from OpenCode `tool.execute.before`.
+- **Strict policy linting & timer cleanup**: flagged unknown `when`/`then` keys and invalid regexes in `harriet lint`, and cleared `setTimeout` timers cleanly in `runStage2Budgeted`.
 - Reset `sameFailureCount` (`loop-break`) when a successful `tool_result` or passing `test_run` occurs after earlier failures.
-- Eliminated duplicate fact collection in `handleCodexEvent` and skipped Git subprocesses on `pre_bash`/`pre_edit` tool gates while warming the session facts cache on `stop`.
-- Removed hardcoded Harriet-specific file paths from `clarify-deictic` and gated built-in `spec-preflight` and `spec-sync` rules on `specs_present: true` (`docs/specs` existence).

@@ -3,70 +3,76 @@
 - **ID**: SPEC-013
 - **Cluster**: Adapters
 - **Status**: Implemented
-- **Date**: 2026-10-10
-- **Source**: reverse-engineered and regression-tested from `src/adapters/codex.ts` and `src/adapters/codex.test.ts`
+- **Date**: 2026-11-21
+- **Source**: verified from `src/adapters/codex.ts` and `src/adapters/codex.test.ts`
 
 ## 1. Purpose
 
-Serialize Harness decisions in the JSON shape accepted by the specific Codex hook event. Hook output fields are event-dependent; returning a field accepted by another event can make Codex reject the hook response.
+Translate Codex CLI hook payloads into Harriet's policy decisions and serialize
+results using only the JSON fields supported by each Codex event.
 
 ## 2. Scope
 
-- **In scope**: common pass/block output; event-specific context and permission rewrites; session-state restoration after compaction.
-- **Out of scope**: Codex hook installation and policy evaluation.
-- **Entry points**: `serializeCodex` and `handleCodexEvent`.
+- **In scope**: `prompt`, `stop`, `pre_bash`, `pre_edit`, `post_bash`, `post_edit`,
+  `session_start`, `post_compact`, and `interrupt` handling; multi-nudge merging;
+  test-command recognition and cache invalidation on post-tool events.
+- **Out of scope**: Codex CLI binary internals and OS process sandboxing.
+- **Entry points**: `handleCodexEvent` and `serializeCodex`.
 
 ## 3. Data Model
 
-`CodexStdout` is one of `pass`, `context`, `block`, or `rewrite`. `serializeCodex(out, event)` returns JSON text and an exit code. Session restoration receives a session ID and optional text from `openState`.
+- `CodexStdout` is one of `pass`, `context`, `block`, or `rewrite` (`src/adapters/codex.ts:51-55`).
+- Injected context strings carry `[harriet:<ruleId>]` markers (`src/adapters/codex.ts:81-84`).
+- `serializeCodex(out, event)` emits JSON stdout with exit code `0`.
 
 ## 4. Flows
 
-### 4.1 Happy path
+1. `prompt` and `stop` collect facts once, merge session history deduplication keys,
+   and run `runTurn`. Multiple allowed `anchor-nudge` actions are concatenated with `\n`
+   instead of dropping subsequent nudges (`src/adapters/codex.ts:86-107`).
+2. `pre_bash` and `pre_edit` evaluate `runTool` using ledger counters without Git
+   subprocesses when paired with `collectForEvent`.
+3. `post_bash` and `post_edit` invalidate the session facts cache when `cachePath` is
+   provided, record `tool_result` or `failure`, and record `test_run` (`outcome: "pass"`)
+   when `isTestCommand` recognizes a passing shell test run (`src/adapters/codex.ts:154-193`).
+4. `SessionStart(source=compact)` restores bounded open-state context; `PostCompact`
+   serializes as `{}` so Codex never rejects `hookSpecificOutput`.
+5. `Stop` contexts and vetoes serialize as `{ decision: "block", reason }`.
 
-1. A Codex hook event is mapped to a Harness event.
-2. The adapter returns a pass, block, context, or rewrite result.
-3. The serializer emits fields supported by that Codex event.
-4. After compaction, Codex invokes `SessionStart` with `source=compact`; the configured session-start hook loads and injects open state.
+## 5. Invariants & Business Rules
 
-### 4.2 Edge cases & error handling
+- Output must contain only fields accepted by the emitting Codex event.
+- Multiple allowed prompt nudges within budget must all be delivered, not silently dropped.
+- Post-tool events invalidate stale cached facts and never trigger Git subprocesses.
 
-- `PostCompact` context is serialized as `{}` because Codex does not accept `hookSpecificOutput` for that event.
-- No open state yields `{}`.
-- A Stop context is serialized as `decision: block` plus `reason`, not `hookSpecificOutput`.
+## 6. Operator Surface
 
-## 5. Invariants & Business rules
+Codex receives JSON on stdout with exit code `0`. Hook templates live at
+`docs/examples/codex-hooks.json` and `docs/codex-hooks.example.json`.
 
-- Output must contain only fields supported by the event that emitted it.
-- `handleCodexEvent` invokes fact collection at most once per call and only on events that evaluate prompt, stop, or pre-tool policy (`prompt`, `stop`, `pre_bash`, `pre_edit`). Lifecycle and post-tool recording events (`session_start`, `post_compact`, `post_edit`, `post_bash`, `interrupt`) do not trigger fact collection.
-- The hook configuration must use `SessionStart` with matcher `compact` for post-compaction state reinjection.
-- The example configuration must not register an additional `PostCompact` context hook.
+## 7. Acceptance Criteria (Given/When/Then)
 
-## 6. UI / UX surface
+- **G1**: Given two matching `inject_nudge` rules within byte budget on a `prompt` event,
+  when `handleCodexEvent` runs, then `context.text` contains both `[harriet:<id>]` lines.
+- **G2**: Given a `Stop` context or block result, when serialized, then output uses
+  `decision: "block"` and `reason`.
+- **G3**: Given a `PostCompact` context result, when serialized, then stdout is `{}`.
+- **G4**: Given a passing recognized test command on `post_bash`, when `cachePath` and
+  `ledger` are configured, then a `test_run` row is appended and the facts cache is invalidated.
 
-No UI. Codex receives the JSON response on hook stdout.
-
-## 7. Acceptance criteria (Given/When/Then)
-
-- **G1**: Given a `SessionStart` context result, when serialized, then `hookSpecificOutput` identifies `SessionStart` and contains `additionalContext`.
-- **G2**: Given a `PostCompact` context result, when serialized, then output is `{}` and does not contain `hookSpecificOutput`.
-- **G3**: Given a Stop context result, when serialized, then output uses `decision: block` and `reason`.
-- **G4**: Given a `pre_bash`, `post_bash`, or `session_start` event, when `handleCodexEvent` runs, then fact collection is invoked once for `pre_bash` and zero times for `post_bash` and `session_start`.
-
-## 8. Key implementation map
+## 8. Key Implementation Map
 
 | Concern | File(s) |
 |---|---|
-| Codex event handling and serialization | `src/adapters/codex.ts` |
-| Event protocol regressions | `src/adapters/codex.test.ts` |
-| Installable example hooks | `docs/codex-hooks.example.json` |
-| Operator guidance | `docs/handbook.md` |
+| Codex adapter & serializer | `src/adapters/codex.ts` |
+| Shared test command recognizer | `src/core/test-commands.ts` |
+| Hook templates | `docs/examples/codex-hooks.json`, `docs/codex-hooks.example.json` |
+| Tests | `src/adapters/codex.test.ts` |
 
-## 9. Open questions / discrepancies
+## 9. Open Questions / Discrepancies
 
-- The internal `post_compact` event remains accepted for compatibility, but it cannot inject context. The installed Codex configuration should rely on `SessionStart(source=compact)`.
+- None.
 
 ## 10. Related
 
-- SPEC-ISSUES ISSUE-010 (Stop output) and ISSUE-012 (PostCompact output).
-- `src/adapters/codex.test.ts`.
+- SPEC-014 configuration layering, SPEC-015 host policy pipeline, SPEC-016 ledger and cache.

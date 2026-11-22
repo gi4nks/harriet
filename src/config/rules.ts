@@ -1,7 +1,7 @@
 import { existsSync as nodeExistsSync, readFileSync as nodeReadFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { resolveRuleLayers } from "../core/rule-source.js";
+import { resolveHarrietConfig, type HarrietConfig } from "../config/schema.js";
+import { resolveGlobalConfigCandidates, resolveProjectConfigCandidates } from "../config/paths.js";
 import type { Rule } from "../core/policy.js";
 
 export interface RuleConfigIo {
@@ -12,6 +12,7 @@ export interface RuleConfigIo {
 export interface LoadRuleConfigOptions {
   homeDir?: string;
   cwd?: string;
+  env?: NodeJS.ProcessEnv;
   io?: RuleConfigIo;
   /** When supplied, this is the already-loaded global policy source. */
   globalSource?: string;
@@ -23,38 +24,55 @@ export interface LoadedRuleConfig {
   sources: string[];
 }
 
+export interface LoadedHarrietConfig extends LoadedRuleConfig {
+  config: HarrietConfig;
+}
+
 const defaultIo: RuleConfigIo = {
   existsSync: (path) => nodeExistsSync(path),
   readFileSync: (path) => nodeReadFileSync(path, "utf8"),
 };
 
 /**
- * Load the effective host policy. Global policy retains the historical
- * replacement/`# extends: defaults` behavior; project policy overlays it by ID.
- * `.harriet.yaml` is the preferred project filename, with `rules.yaml` kept
- * as a compatibility alias.
+ * Load the effective host policy and configuration.
+ * Global config supports env/XDG overrides (`$HARRIET_CONFIG`, `~/.config/harriet/config.yaml`)
+ * with fallback to legacy `~/.harriet/rules.yaml`. Project config supports
+ * `.harriet.yaml`, `.harriet.yml`, `.harriet.json`, and `rules.yaml`.
  */
-export function loadRuleConfig(options: LoadRuleConfigOptions = {}): LoadedRuleConfig {
+export function loadHarrietConfig(options: LoadRuleConfigOptions = {}): LoadedHarrietConfig {
   const homeDir = options.homeDir ?? homedir();
   const cwd = options.cwd ?? process.cwd();
+  const env = options.env ?? process.env;
   const io = options.io ?? defaultIo;
-  const globalPath = join(homeDir, ".harriet", "rules.yaml");
-  const projectCandidates = [join(cwd, ".harriet.yaml"), join(cwd, "rules.yaml")];
+
+  const globalCandidates = resolveGlobalConfigCandidates({ homeDir, env });
+  const foundGlobalPath = globalCandidates.find((path) => io.existsSync(path));
+  const projectCandidates = resolveProjectConfigCandidates(cwd);
   const projectPath = projectCandidates.find((path) => io.existsSync(path));
 
   let globalSource = options.globalSource;
   const sources: string[] = [];
   if (globalSource !== undefined) {
-    sources.push(globalPath);
-  } else if (io.existsSync(globalPath)) {
-    globalSource = io.readFileSync(globalPath);
-    sources.push(globalPath);
+    sources.push(foundGlobalPath ?? globalCandidates[0]!);
+  } else if (foundGlobalPath !== undefined) {
+    globalSource = io.readFileSync(foundGlobalPath);
+    sources.push(foundGlobalPath);
   }
 
   const projectSource = projectPath === undefined ? undefined : io.readFileSync(projectPath);
   if (projectPath) sources.push(projectPath);
   if (sources.length === 0) sources.push("built-in defaults");
 
-  const resolved = resolveRuleLayers({ globalSource, projectSource });
-  return { ...resolved, sources };
+  const resolved = resolveHarrietConfig({ globalSource, projectSource });
+  return {
+    config: resolved.config,
+    rules: resolved.rules,
+    errors: resolved.errors,
+    sources,
+  };
+}
+
+export function loadRuleConfig(options: LoadRuleConfigOptions = {}): LoadedRuleConfig {
+  const loaded = loadHarrietConfig(options);
+  return { rules: loaded.rules, errors: loaded.errors, sources: loaded.sources };
 }

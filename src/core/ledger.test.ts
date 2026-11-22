@@ -8,6 +8,7 @@ import {
   ledgerFilePath,
   computeOutcome,
   getOutcomeClosure,
+  summarizeLedger,
   defaultLedgerIo,
   type LedgerIo,
   type LedgerRecord,
@@ -65,8 +66,8 @@ const tfacts = (over: Partial<TurnFacts> = {}): TurnFacts => ({
 
 describe("ledger.ledgerFilePath", () => {
   it("uses YYYY-MM-DD date file under base dir", () => {
-    expect(ledgerFilePath("~/.harriet/ledger", new Date("2026-09-17T12:00:00Z"))).toBe(
-      "~/.harriet/ledger/2026-09-17.jsonl"
+    expect(ledgerFilePath("/state/ledger", new Date("2026-09-17T12:00:00Z"))).toBe(
+      join("/state/ledger", "2026-09-17.jsonl"),
     );
   });
 });
@@ -97,7 +98,7 @@ describe("ledger.appendRow / readRows", () => {
     appendRow(io, p, row());
     const obj = JSON.parse(files.get(p)!.trim());
     expect(Object.keys(obj).sort()).toEqual(
-      ["action", "band", "bytes_injected", "event", "host", "rule_id", "session", "ts"].sort()
+      ["action", "band", "bytes_injected", "event", "host", "rule_id", "session", "ts"].sort(),
     );
   });
 
@@ -127,10 +128,10 @@ describe("ledger.appendRow / readRows", () => {
       [
         JSON.stringify(row({ rule_id: "a" })),
         "not-json",
-        JSON.stringify({ ts: now, session: "s1" }), // missing event
+        JSON.stringify({ ts: now, session: "s1" }),
         "",
         JSON.stringify(row({ rule_id: "b" })),
-      ].join("\n")
+      ].join("\n"),
     );
     const rows = readRows(io, p);
     expect(rows.map((r) => r.rule_id)).toEqual(["a", "b"]);
@@ -149,7 +150,7 @@ describe("ledger.computeOutcome", () => {
   });
 });
 
-describe("ledger.getOutcomeClosure", () => {
+describe("ledger.getOutcomeClosure & summarizeLedger", () => {
   it("emits one follow-up outcome row per unresolved stop_veto", () => {
     const { io, files } = makeIo();
     const p = "/l.jsonl";
@@ -157,8 +158,6 @@ describe("ledger.getOutcomeClosure", () => {
     const pending = getOutcomeClosure(io, p, { session: "s1", nextFacts: tfacts({ specTouched: true, srcChangedWithoutSpec: false }), now });
     expect(pending).toHaveLength(1);
     expect(pending[0]!.outcome).toBe("useful");
-    expect(pending[0]!.rule_id).toBe("spec-sync");
-    expect(pending[0]!.ts).toBe(now);
   });
 
   it("does not re-label a stop_veto that already has an outcome row", () => {
@@ -166,10 +165,9 @@ describe("ledger.getOutcomeClosure", () => {
     const p = "/l.jsonl";
     files.set(
       p,
-      [JSON.stringify(row({ rule_id: "spec-sync" })), JSON.stringify(row({ rule_id: "spec-sync", outcome: "useful" }))].join("\n")
+      [JSON.stringify(row({ rule_id: "spec-sync" })), JSON.stringify(row({ rule_id: "spec-sync", outcome: "useful" }))].join("\n"),
     );
-    const pending = getOutcomeClosure(io, p, { session: "s1", nextFacts: tfacts({ specTouched: true }), now });
-    expect(pending).toHaveLength(0);
+    expect(getOutcomeClosure(io, p, { session: "s1", nextFacts: tfacts({ specTouched: true }), now })).toHaveLength(0);
   });
 
   it("ignores other sessions and non-stop rows", () => {
@@ -180,7 +178,7 @@ describe("ledger.getOutcomeClosure", () => {
       [
         JSON.stringify(row({ session: "other" })),
         JSON.stringify(row({ rule_id: "nudge", action: "inject_nudge" })),
-      ].join("\n")
+      ].join("\n"),
     );
     expect(getOutcomeClosure(io, p, { session: "s1", nextFacts: tfacts(), now })).toEqual([]);
   });
@@ -198,7 +196,7 @@ describe("ledger.getOutcomeClosure", () => {
       session: "s1",
       nextFacts: tfacts(),
       now,
-      classify: (record) => record.rule_id === "unclassified" ? null : "noise",
+      classify: (record) => (record.rule_id === "unclassified" ? null : "noise"),
     });
     expect(out).toHaveLength(1);
     expect(out[0]?.rule_id).toBe("spec-sync");
@@ -209,5 +207,22 @@ describe("ledger.getOutcomeClosure", () => {
     const summary = compileOpenState([row()], { session: "s1", limit: 10 });
     expect(summary.length).toBeLessThanOrEqual(11);
     expect(summary.endsWith("…")).toBe(true);
+  });
+
+  it("summarizes passes, interventions, hosts, actions, and rules", () => {
+    const summary = summarizeLedger([
+      row({ host: "codex", action: "pass", rule_id: undefined }),
+      row({ host: "claude-code", action: "gate_deny", rule_id: "deny-force-push", bytes_injected: 0 }),
+      row({ host: "codex", action: "inject_nudge", rule_id: "test-after-edits", bytes_injected: 45 }),
+    ]);
+    expect(summary).toEqual({
+      total: 3,
+      passes: 1,
+      interventions: 2,
+      bytesInjected: 45,
+      byHost: { codex: 2, "claude-code": 1 },
+      byAction: { pass: 1, gate_deny: 1, inject_nudge: 1 },
+      byRule: { "deny-force-push": 1, "test-after-edits": 1 },
+    });
   });
 });

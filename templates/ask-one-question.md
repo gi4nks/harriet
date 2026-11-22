@@ -1,10 +1,10 @@
 # Ask one question
 
-The request contains an ambiguous referent (a deictic like "it", "this", or an
-Italian clitic like "sistemalo") with no antecedent in recent context.
+The request contains an ambiguous referent (for example, "it", "this", or "that")
+with no antecedent in recent context.
 
 Ask **ONE** targeted, closed question to disambiguate before doing anything else.
-Do not assume which file or concern is meant.
+Do not assume which file, symbol, or concern is meant.
 
 Inspect the active workspace and name the concrete candidate files, modules, or
 symbols in your question, e.g.:
