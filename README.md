@@ -141,7 +141,7 @@ Release workflow commands:
 - **Apply release locally** (clean worktree required; bumps manifests + `CHANGELOG.md`, commits, creates annotated `vX.Y.Z` tag): `npm run release:apply` (`make release-apply`)
 - **Preview extracted release notes**: `npm run release:notes -- vX.Y.Z` (`make release-notes`)
 
-In GitHub Actions, run **Release** from the `main` branch. Choose `bootstrap` for the first baseline tag; choose `release` afterward to calculate the next SemVer from Conventional Commits. The workflow runs audit, coverage, typecheck, release tests, and build before preparing the version, then pushes the release commit/tag and publishes a GitHub Release with the `.tgz` tarball and `.sha256` checksum. Pushing a valid `vX.Y.Z` tag directly still runs the release build. npm publishing stays manual/explicit.
+In GitHub Actions, run **Release** from the `main` branch. The default `auto` mode creates the first baseline tag when none exists, then calculates the next SemVer from Conventional Commits on later runs. You can also choose `bootstrap` or `release` explicitly. The workflow runs audit, coverage, typecheck, release tests, and build before preparing the version, then pushes the release commit/tag and publishes a GitHub Release with the `.tgz` tarball and `.sha256` checksum. Pushing a valid `vX.Y.Z` tag directly still runs the release build. npm publishing stays manual/explicit.
 
 ## Documentation
 

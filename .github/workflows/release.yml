@@ -6,13 +6,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Release mode
+        description: Choose auto to bootstrap when no SemVer tag exists, otherwise release
         required: true
         type: choice
         options:
+          - auto
           - release
           - bootstrap
-        default: release
+        default: auto
 
 permissions:
   contents: write
@@ -58,11 +59,29 @@ jobs:
         env:
           RELEASE_MODE: ${{ inputs.mode }}
         run: |
+          RELEASE_MODE="${RELEASE_MODE:-auto}"
+          case "$RELEASE_MODE" in
+            auto)
+              if git tag --list 'v[0-9]*' | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+                RELEASE_MODE=release
+              else
+                RELEASE_MODE=bootstrap
+              fi
+              ;;
+            release|bootstrap) ;;
+            *) echo "Invalid release mode '${RELEASE_MODE}'. Choose auto, bootstrap, or release." >&2; exit 2 ;;
+          esac
+
+          echo "Resolved release mode: ${RELEASE_MODE}"
           if [ "$RELEASE_MODE" = "bootstrap" ]; then
             npm run release:bootstrap
             VERSION="$(node -p "require('./package.json').version")"
             RELEASE_TAG="v${VERSION}"
           else
+            if ! git tag --list 'v[0-9]*' | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+              echo "No SemVer baseline tag exists. Run this workflow with mode 'bootstrap' first." >&2
+              exit 1
+            fi
             npm run release:apply
             RELEASE_TAG="$(git describe --tags --exact-match HEAD)"
           fi

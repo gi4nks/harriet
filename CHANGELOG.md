@@ -13,7 +13,7 @@ All notable changes to Harriet are documented here. This project follows
 - **XDG-aware configuration, state, and user-scoped cache paths** (`src/config/paths.ts`) with `HARRIET_CONFIG`, `HARRIET_HOME`, `HARRIET_STATE_DIR`, and `HARRIET_CACHE_DIR` overrides.
 - **Configurable project detection & limits**: configurable `paths.{source,tests,specs,changelog}`, `detection.{locales,substantiveDiffLines,testCommands}`, `limits`, and per-rule `allowBypassPermissions`.
 - **Developer CLI DX commands**: `harriet init`, `harriet eval`, `harriet doctor`, `harriet stats`, `--help`, `--version`, `--json` output, and `--host` selection on `harriet on`.
-- **GitHub SemVer release workflow** (`.github/workflows/release.yml`): supports a manual `bootstrap` or `release` run from GitHub Actions, calculates stable versions from Conventional Commits, runs quality/build checks, and publishes the release commit, tag, tarball, and SHA-256 asset. npm publishing remains manual.
+- **GitHub SemVer release workflow** (`.github/workflows/release.yml`): supports a manual `auto`, `bootstrap`, or `release` run from GitHub Actions; `auto` bootstraps when no SemVer baseline exists and selects the next release afterward. It runs quality/build checks and publishes the release commit, tag, tarball, and SHA-256 asset. npm publishing remains manual.
 - **Open-source community files**: `CONTRIBUTING.md`, `SECURITY.md`, GitHub issue/PR templates, and `npm pack --dry-run` verification in CI.
 
 ### Changed

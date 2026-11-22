@@ -37,11 +37,12 @@ making release decisions reviewable before local repository changes.
   or updates the GitHub Release via `gh`. npm registry publishing remains
   explicit and manual.
 - `.github/workflows/release.yml` also supports manual `workflow_dispatch` on
-  `main`: `bootstrap` creates the first baseline tag; `release` applies the
-  Conventional-Commit SemVer bump. Both modes run audit, tests, typecheck and
-  build before publishing. Release mode commits the version/changelog update,
-  then the workflow pushes the prepared commit and tag and publishes the
-  GitHub Release. npm registry publishing remains explicit and manual.
+  `main`: default `auto` selects `bootstrap` when no valid SemVer tag exists
+  and `release` otherwise. Explicit `bootstrap` and `release` modes are
+  available. Both paths run audit, tests, typecheck and build before
+  publishing. Release mode commits the version/changelog update, then the
+  workflow pushes the prepared commit and tag and publishes the GitHub
+  Release. npm registry publishing remains explicit and manual.
 
 ## Acceptance criteria
 
@@ -71,14 +72,19 @@ making release decisions reviewable before local repository changes.
 - **G11:** Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml` to verify
   tag/manifest agreement, pack the tarball and `.sha256` checksum, and create
   or update the GitHub Release with changelog notes.
-- **G12:** A manual release workflow can run only from `main`; `bootstrap`
-  creates the current version's first baseline tag, while `release` derives the
-  next SemVer from commits since the latest tag and records the matching
-  changelog entry.
+- **G12:** A manual release workflow can run only from `main`; default `auto`
+  selects `bootstrap` when no valid SemVer baseline exists and `release`
+  otherwise. `bootstrap` creates the current version's baseline tag, while
+  `release` derives the next SemVer from commits since the latest tag and
+  records the matching changelog entry.
 - **G13:** The manual workflow runs audit, coverage, typecheck, release tests,
   and build before pushing its release commit/tag; it then packages the build
   and creates or updates the GitHub Release. A failed check must stop before
   pushing release refs.
+- **G14:** An empty or unsupported release mode fails before invoking either
+  release script. Explicit `release` without a valid baseline tag fails with
+  guidance to select `bootstrap`; `auto` never falls through to `release` when
+  no baseline exists.
 
 ## Implementation references
 
