@@ -141,7 +141,7 @@ Release workflow commands:
 - **Apply release locally** (clean worktree required; bumps manifests + `CHANGELOG.md`, commits, creates annotated `vX.Y.Z` tag): `npm run release:apply` (`make release-apply`)
 - **Preview extracted release notes**: `npm run release:notes -- vX.Y.Z` (`make release-notes`)
 
-Pushing a `vX.Y.Z` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which validates version parity, runs tests/build, extracts notes from [`CHANGELOG.md`](CHANGELOG.md), attaches the `.tgz` tarball and `.sha256` checksum, and publishes the GitHub Release (npm publishing stays manual/explicit).
+In GitHub Actions, run **Release** from the `main` branch. Choose `bootstrap` for the first baseline tag; choose `release` afterward to calculate the next SemVer from Conventional Commits. The workflow runs audit, coverage, typecheck, release tests, and build before preparing the version, then pushes the release commit/tag and publishes a GitHub Release with the `.tgz` tarball and `.sha256` checksum. Pushing a valid `vX.Y.Z` tag directly still runs the release build. npm publishing stays manual/explicit.
 
 ## Documentation
 
