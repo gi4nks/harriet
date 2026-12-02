@@ -1,0 +1,201 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LedgerRecord {
+    pub ts: String,
+    pub host: String,
+    pub session: String,
+    pub event: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
+    pub band: String,
+    pub action: String,
+    pub bytes_injected: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+}
+
+pub fn now_iso_utc() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("{}", secs)
+}
+
+pub fn ledger_file_path(base_dir: &Path) -> PathBuf {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let day = secs / 86_400;
+    base_dir.join(format!("day-{}.jsonl", day))
+}
+
+pub fn append_row(path: &Path, record: &LedgerRecord) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let line = serde_json::to_string(record).map_err(|e| e.to_string())?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    writeln!(file, "{}", line).map_err(|e| e.to_string())
+}
+
+pub fn read_rows(path: &Path) -> Vec<LedgerRecord> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                serde_json::from_str::<LedgerRecord>(trimmed).ok()
+            }
+        })
+        .collect()
+}
+
+pub fn read_all_rows(base_dir: &Path) -> Vec<LedgerRecord> {
+    let Ok(entries) = fs::read_dir(base_dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl"))
+        .collect();
+    files.sort();
+    let mut out = Vec::new();
+    for f in files {
+        out.extend(read_rows(&f));
+    }
+    out
+}
+
+pub fn prune_ledger(base_dir: &Path, keep_days: u64) -> Result<usize, String> {
+    let Ok(entries) = fs::read_dir(base_dir) else {
+        return Ok(0);
+    };
+    let today = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() / 86_400)
+        .unwrap_or(0);
+    let cutoff = today.saturating_sub(keep_days);
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if let Some(day_str) = stem.strip_prefix("day-") {
+            if let Ok(day_num) = day_str.parse::<u64>() {
+                if day_num < cutoff && fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+    }
+    Ok(removed)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LedgerSummary {
+    pub total_events: usize,
+    pub blocks: usize,
+    pub nudges: usize,
+    pub by_rule: BTreeMap<String, usize>,
+    pub by_host: BTreeMap<String, usize>,
+}
+
+pub fn summarize_ledger(rows: &[LedgerRecord]) -> LedgerSummary {
+    let mut sum = LedgerSummary {
+        total_events: rows.len(),
+        ..Default::default()
+    };
+    for r in rows {
+        if r.band == "block" {
+            sum.blocks += 1;
+        } else if r.band == "nudge" {
+            sum.nudges += 1;
+        }
+        if let Some(id) = &r.rule_id {
+            *sum.by_rule.entry(id.clone()).or_insert(0) += 1;
+        }
+        *sum.by_host.entry(r.host.clone()).or_insert(0) += 1;
+    }
+    sum
+}
+
+pub fn compile_open_state(rows: &[LedgerRecord], session: &str, max_chars: usize) -> String {
+    let mut lines = Vec::new();
+    for r in rows.iter().rev() {
+        if r.session != session {
+            continue;
+        }
+        if r.band == "block" || r.band == "nudge" {
+            lines.push(format!(
+                "- [{}] {} ({})",
+                r.band,
+                r.rule_id.as_deref().unwrap_or("policy"),
+                r.action
+            ));
+        }
+        if lines.len() >= 10 {
+            break;
+        }
+    }
+    lines.reverse();
+    let joined = lines.join("\n");
+    joined.chars().take(max_chars).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn appends_reads_and_summarizes_ledger_rows() {
+        let tmp = tempdir().unwrap();
+        let path = ledger_file_path(tmp.path());
+        append_row(
+            &path,
+            &LedgerRecord {
+                ts: "1".into(),
+                host: "codex".into(),
+                session: "s1".into(),
+                event: "PreToolUse".into(),
+                rule_id: Some("deny-force-push".into()),
+                band: "block".into(),
+                action: "gate_deny".into(),
+                bytes_injected: 0,
+                outcome: Some("block".into()),
+                signature: None,
+                tool: Some("Bash".into()),
+            },
+        )
+        .unwrap();
+
+        let rows = read_all_rows(tmp.path());
+        assert_eq!(rows.len(), 1);
+        let summary = summarize_ledger(&rows);
+        assert_eq!(summary.blocks, 1);
+        assert_eq!(summary.by_rule.get("deny-force-push"), Some(&1));
+        assert!(compile_open_state(&rows, "s1", 500).contains("deny-force-push"));
+    }
+}

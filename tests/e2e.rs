@@ -1,0 +1,564 @@
+use serde_json::Value;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use tempfile::tempdir;
+
+fn harriet_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_harriet")
+}
+
+fn run_harriet(home: &Path, cwd: &Path, args: &[&str], stdin_data: Option<&str>) -> Output {
+    let mut cmd = Command::new(harriet_bin());
+    cmd.args(args)
+        .current_dir(cwd)
+        .env("HOME", home)
+        .env("HARRIET_STATE_DIR", home.join("ledger"))
+        .env("HARRIET_CACHE_DIR", home.join("cache"))
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if stdin_data.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    let mut child = cmd.spawn().expect("failed to spawn harriet");
+    if let Some(input) = stdin_data {
+        let mut sin = child.stdin.take().unwrap();
+        sin.write_all(input.as_bytes()).unwrap();
+    }
+    child.wait_with_output().unwrap()
+}
+
+fn stdout_str(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+#[test]
+fn e2e_init_doctor_rules_lint_and_version() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+
+    let init = run_harriet(
+        home.path(),
+        repo.path(),
+        &[
+            "init",
+            "--host",
+            "claude-code",
+            "--presets",
+            "safety,verification",
+        ],
+        None,
+    );
+    assert!(init.status.success());
+    assert!(repo.path().join(".harriet.yaml").exists());
+
+    // Refuse overwrite without --force
+    let init_dup = run_harriet(home.path(), repo.path(), &["init"], None);
+    assert!(!init_dup.status.success());
+
+    let doc = run_harriet(home.path(), repo.path(), &["doctor"], None);
+    assert!(doc.status.success());
+    assert!(stdout_str(&doc).contains("0 lint issues"));
+
+    let lint = run_harriet(home.path(), repo.path(), &["lint"], None);
+    assert!(lint.status.success());
+
+    let rules = run_harriet(home.path(), repo.path(), &["rules"], None);
+    let r_out = stdout_str(&rules);
+    assert!(r_out.contains("deny-destructive-shell"));
+    assert!(r_out.contains("loop-break"));
+
+    let ver = run_harriet(home.path(), repo.path(), &["version"], None);
+    assert!(stdout_str(&ver).contains("mode:enforce"));
+}
+
+#[test]
+fn e2e_on_blocks_destructive_commands_and_fails_open_on_bad_input() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+
+    let bad_host = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "unknown", "PreToolUse"],
+        Some("{}"),
+    );
+    assert!(bad_host.status.success());
+    assert_eq!(stdout_str(&bad_host).trim(), "{}");
+
+    let bad_json = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "claude-code", "PreToolUse"],
+        Some("{invalid"),
+    );
+    assert!(bad_json.status.success());
+    assert_eq!(stdout_str(&bad_json).trim(), "{}");
+
+    let block = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "claude-code", "PreToolUse"],
+        Some(r#"{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}"#),
+    );
+    assert!(block.status.success());
+    let v: Value = serde_json::from_str(&stdout_str(&block)).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+
+    // Verify ledger & stats/status/log recorded the event
+    let stats = run_harriet(home.path(), repo.path(), &["stats"], None);
+    assert!(stdout_str(&stats).contains("blocks=1"));
+
+    let status = run_harriet(
+        home.path(),
+        repo.path(),
+        &["status", "--session", "s1"],
+        None,
+    );
+    assert!(stdout_str(&status).contains("deny-destructive-shell"));
+
+    let log = run_harriet(home.path(), repo.path(), &["log", "5"], None);
+    assert!(stdout_str(&log).contains("deny-destructive-shell"));
+}
+
+#[test]
+fn e2e_eval_lens_contract_and_observe_mode() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+
+    let eval_block = run_harriet(
+        home.path(),
+        repo.path(),
+        &[
+            "eval",
+            "--tool",
+            "Bash",
+            "--args",
+            "git push --force origin main",
+        ],
+        None,
+    );
+    assert!(eval_block.status.success());
+    let v: Value = serde_json::from_str(&stdout_str(&eval_block)).unwrap();
+    assert_eq!(v["decision"], "block");
+    assert_eq!(v["band"], "block");
+
+    // HARRIET_MODE=observe downgrades band/decision to pass
+    let out = Command::new(harriet_bin())
+        .args([
+            "eval",
+            "--tool",
+            "Bash",
+            "--args",
+            "git push --force origin main",
+        ])
+        .current_dir(repo.path())
+        .env("HOME", home.path())
+        .env("HARRIET_STATE_DIR", home.path().join("ledger"))
+        .env("HARRIET_MODE", "observe")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let v_obs: Value = serde_json::from_str(&stdout_str(&out)).unwrap();
+    assert_eq!(v_obs["decision"], "pass");
+    assert_eq!(v_obs["band"], "pass");
+}
+
+#[test]
+fn e2e_loop_break_triggers_after_three_identical_failures_even_with_bypass() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+
+    let post_fail = r#"{"session_id":"loop-1","tool_name":"Bash","tool_input":{"command":"cargo test"},"tool_response":{"exit_code":1,"stderr":"assertion failed"}}"#;
+    for _ in 0..3 {
+        let r = run_harriet(
+            home.path(),
+            repo.path(),
+            &["on", "--host", "codex", "PostToolUse"],
+            Some(post_fail),
+        );
+        assert!(r.status.success());
+    }
+
+    // Even with permission_mode=bypassPermissions, loop-break MUST block!
+    let pre = r#"{"session_id":"loop-1","tool_name":"Bash","tool_input":{"command":"cargo test"},"permission_mode":"bypassPermissions"}"#;
+    let denied = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "codex", "PreToolUse"],
+        Some(pre),
+    );
+    assert!(denied.status.success());
+    let v: Value = serde_json::from_str(&stdout_str(&denied)).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(v["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap()
+        .contains("3x identical failure"));
+
+    // Invalid regex in project .harriet.yaml causes `lint` to exit non-zero
+    fs::write(
+        repo.path().join(".harriet.yaml"),
+        "version: 1\nrules:\n  - id: bad\n    when:\n      arg_match: \"[broken\"\n    then:\n      action: gate_deny\n",
+    )
+    .unwrap();
+    let bad_lint = run_harriet(home.path(), repo.path(), &["lint"], None);
+    assert!(!bad_lint.status.success());
+}
+
+#[test]
+fn e2e_antigravity_opencode_and_pi_adapters() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+
+    // Antigravity PreToolUse block
+    let agy = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "antigravity", "PreToolUse"],
+        Some(
+            r#"{"session_id":"agy-1","tool_name":"Read","tool_input":{"file_path":".env.local"}}"#,
+        ),
+    );
+    assert!(agy.status.success());
+    let agy_v: Value = serde_json::from_str(&stdout_str(&agy)).unwrap();
+    assert_eq!(agy_v["hookSpecificOutput"]["permissionDecision"], "deny");
+
+    // OpenCode canonical JSON output
+    let oc = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "opencode", "PreToolUse"],
+        Some(
+            r#"{"session_id":"oc-1","tool_name":"Bash","tool_input":{"command":"git reset --hard HEAD"}}"#,
+        ),
+    );
+    assert!(oc.status.success());
+    let oc_v: Value = serde_json::from_str(&stdout_str(&oc)).unwrap();
+    assert_eq!(oc_v["decision"], "block");
+    assert_eq!(oc_v["band"], "block");
+
+    // Pi canonical JSON output (safe pass)
+    let pi = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "pi", "PreToolUse"],
+        Some(r#"{"session_id":"pi-1","tool_name":"Bash","tool_input":{"command":"cargo test"}}"#),
+    );
+    assert!(pi.status.success());
+    assert_eq!(stdout_str(&pi).trim(), "{}");
+}
+
+#[test]
+fn e2e_post_tool_success_resets_loop_break_and_prompt_nudge_works() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+
+    // 2 identical failures followed by a success resets the failure streak
+    let post_fail = r#"{"session_id":"reset-1","tool_name":"Bash","tool_input":{"command":"cargo test"},"tool_response":{"exit_code":1,"stderr":"err"}}"#;
+    let post_ok = r#"{"session_id":"reset-1","tool_name":"Bash","tool_input":{"command":"cargo test"},"tool_response":{"exit_code":0,"stderr":""}}"#;
+    for payload in [post_fail, post_fail, post_ok, post_fail] {
+        assert!(run_harriet(
+            home.path(),
+            repo.path(),
+            &["on", "--host", "codex", "PostToolUse"],
+            Some(payload),
+        )
+        .status
+        .success());
+    }
+
+    // Streak is only 1 now, so PreToolUse passes
+    let pre = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "codex", "PreToolUse"],
+        Some(
+            r#"{"session_id":"reset-1","tool_name":"Bash","tool_input":{"command":"cargo test"}}"#,
+        ),
+    );
+    assert_eq!(stdout_str(&pre).trim(), "{}");
+
+    // Clarify preset triggers nudge on short deictic prompt
+    fs::write(
+        repo.path().join(".harriet.yaml"),
+        "version: 1\nextends:\n  - clarify\n",
+    )
+    .unwrap();
+    let eval_nudge = run_harriet(
+        home.path(),
+        repo.path(),
+        &["eval", "--event", "prompt", "--prompt", "fix this"],
+        None,
+    );
+    let nv: Value = serde_json::from_str(&stdout_str(&eval_nudge)).unwrap();
+    assert_eq!(nv["band"], "nudge");
+    assert_eq!(nv["decision"], "pass");
+}
+
+#[test]
+fn e2e_init_json_format_and_force_overwrite() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+
+    let init = run_harriet(
+        home.path(),
+        repo.path(),
+        &["init", "--format", "json", "--presets", "safety"],
+        None,
+    );
+    assert!(init.status.success());
+    assert!(repo.path().join(".harriet.json").exists());
+
+    let forced = run_harriet(
+        home.path(),
+        repo.path(),
+        &[
+            "init",
+            "--format",
+            "json",
+            "--presets",
+            "safety,clarify",
+            "--force",
+        ],
+        None,
+    );
+    assert!(forced.status.success());
+    let content = fs::read_to_string(repo.path().join(".harriet.json")).unwrap();
+    assert!(content.contains("clarify"));
+}
+
+#[test]
+fn e2e_strict_schema_rejects_typos_and_post_compact_restores_open_state() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+
+    // Trigger a block in session s-compact, then call PostCompact -> restores open_state
+    let block = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "codex", "PreToolUse"],
+        Some(
+            r#"{"session_id":"s-compact","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}"#,
+        ),
+    );
+    assert!(block.status.success());
+
+    let compact = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "codex", "PostCompact"],
+        Some(r#"{"session_id":"s-compact"}"#),
+    );
+    assert!(compact.status.success());
+    let cv: Value = serde_json::from_str(&stdout_str(&compact)).unwrap();
+    assert!(cv["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap()
+        .contains("deny-destructive-shell"));
+
+    // Typo in .harriet.yaml must fail `doctor`/`lint`, while `on` still fails open `{}`
+    fs::write(
+        repo.path().join(".harriet.yaml"),
+        "version: 1\nrules:\n  - id: typo\n    when:\n      arg_matches: foo\n    then:\n      action: gate_deny\n",
+    )
+    .unwrap();
+    assert!(!run_harriet(home.path(), repo.path(), &["doctor"], None)
+        .status
+        .success());
+    let fail_open = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "codex", "PreToolUse"],
+        Some("{}"),
+    );
+    assert!(fail_open.status.success());
+    assert_eq!(stdout_str(&fail_open).trim(), "{}");
+}
+
+#[test]
+fn e2e_path_glob_protection_gate_rewrite_and_declarative_rule_test() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+
+    fs::write(
+        repo.path().join(".harriet.yaml"),
+        r#"version: 1
+extends: []
+rules:
+  - id: protect-migrations
+    when:
+      tool: Edit
+      path_glob: "migrations/**"
+    then:
+      action: gate_deny
+      reason: "Do not edit existing migrations"
+  - id: safe-force-push
+    when:
+      tool: Bash
+      arg_match: "git\\s+push\\s+--force\\b"
+    then:
+      action: gate_rewrite
+      reason: "Rewritten to --force-with-lease"
+      rewrite_pattern: "--force\\b"
+      rewrite_replace: "--force-with-lease"
+"#,
+    )
+    .unwrap();
+
+    // Test path_glob block
+    let edit_block = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "claude-code", "PreToolUse"],
+        Some(
+            r#"{"session_id":"p1","tool_name":"Edit","tool_input":{"file_path":"migrations/001.sql"}}"#,
+        ),
+    );
+    let eb: Value = serde_json::from_str(&stdout_str(&edit_block)).unwrap();
+    assert_eq!(eb["hookSpecificOutput"]["permissionDecision"], "deny");
+
+    // Test gate_rewrite updatedInput
+    let rw = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "claude-code", "PreToolUse"],
+        Some(
+            r#"{"session_id":"p1","tool_name":"Bash","tool_input":{"command":"git push --force origin main"}}"#,
+        ),
+    );
+    let rw_v: Value = serde_json::from_str(&stdout_str(&rw)).unwrap();
+    assert_eq!(
+        rw_v["hookSpecificOutput"]["updatedInput"]["command"],
+        "git push --force-with-lease origin main"
+    );
+
+    // Test declarative `harriet test`
+    fs::write(
+        repo.path().join(".harriet-tests.yaml"),
+        r#"cases:
+  - name: blocks migration edit
+    tool: Edit
+    args: "migrations/002.sql"
+    expect_band: block
+    expect_rule: protect-migrations
+  - name: rewrites force push
+    tool: Bash
+    args: "git push --force origin main"
+    expect_band: nudge
+    expect_rule: safe-force-push
+    expect_rewrite: "git push --force-with-lease origin main"
+  - name: allows normal edit
+    tool: Edit
+    args: "src/main.rs"
+    expect_band: pass
+"#,
+    )
+    .unwrap();
+    let rt = run_harriet(home.path(), repo.path(), &["test"], None);
+    assert!(rt.status.success());
+    assert!(stdout_str(&rt).contains("3 passed, 0 failed"));
+}
+
+#[test]
+fn e2e_install_uninstall_explain_and_log_filters_prune() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+
+    // Safe install & uninstall preserving unrelated hooks
+    let hooks_path = home.path().join("codex-hooks.json");
+    fs::write(
+        &hooks_path,
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"other-tool.sh"}]}]}}"#,
+    )
+    .unwrap();
+    let target_str = hooks_path.to_str().unwrap();
+
+    assert!(run_harriet(
+        home.path(),
+        repo.path(),
+        &["install", "--host", "codex", "--target", target_str],
+        None
+    )
+    .status
+    .success());
+    let installed: Value = serde_json::from_str(&fs::read_to_string(&hooks_path).unwrap()).unwrap();
+    assert_eq!(installed["hooks"]["Stop"].as_array().unwrap().len(), 2);
+
+    assert!(run_harriet(
+        home.path(),
+        repo.path(),
+        &["uninstall", "--host", "codex", "--target", target_str],
+        None
+    )
+    .status
+    .success());
+    let uninstalled: Value =
+        serde_json::from_str(&fs::read_to_string(&hooks_path).unwrap()).unwrap();
+    assert_eq!(uninstalled["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        uninstalled["hooks"]["Stop"][0]["hooks"][0]["command"],
+        "other-tool.sh"
+    );
+
+    // Explain rule & eval --explain
+    let exp = run_harriet(
+        home.path(),
+        repo.path(),
+        &[
+            "explain",
+            "deny-destructive-shell",
+            "--tool",
+            "Bash",
+            "--args",
+            "rm -rf /tmp/x",
+        ],
+        None,
+    );
+    assert!(exp.status.success());
+    assert!(stdout_str(&exp).contains("✓ tool=Bash"));
+
+    let eval_exp = run_harriet(
+        home.path(),
+        repo.path(),
+        &[
+            "eval",
+            "--explain",
+            "--tool",
+            "Bash",
+            "--args",
+            "rm -rf /tmp/x",
+        ],
+        None,
+    );
+    assert!(eval_exp.status.success());
+    assert!(stdout_str(&eval_exp).contains("Decision:"));
+
+    // Filtered JSON log & prune
+    let _ = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "codex", "PreToolUse"],
+        Some(
+            r#"{"session_id":"log-s1","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}"#,
+        ),
+    );
+    let log_json = run_harriet(
+        home.path(),
+        repo.path(),
+        &["log", "--session", "log-s1", "--band", "block", "--json"],
+        None,
+    );
+    let rows: Value = serde_json::from_str(&stdout_str(&log_json)).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+
+    // Create an old ledger file and prune it
+    fs::write(home.path().join("ledger/day-1.jsonl"), "").unwrap();
+    let pruned = run_harriet(home.path(), repo.path(), &["log", "--prune", "30"], None);
+    assert!(pruned.status.success());
+    assert!(stdout_str(&pruned).contains("Pruned 1"));
+}

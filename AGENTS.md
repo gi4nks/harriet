@@ -2,43 +2,33 @@
 
 ## Overview
 
-Deterministic policy guardrails and stateful verification hooks for coding agents.
-Principle: **The model may propose. Harriet decides.** Policy evaluation, fact derivation,
-budgets, and ledger persistence live outside the model and make zero LLM calls.
-
-- Public overview: `README.md`
-- Operator and architecture guide: `docs/handbook.md`
-- Behavior contracts: `docs/specs/SPEC-INDEX.md`
+Deterministic policy guardrails and stateful verification hooks for coding agents, written in **pure Rust** (`edition = "2021"`).
+Principle: **The model may propose. Harriet decides.** Policy evaluation, fact derivation, ledger persistence, and CLI hooks make zero LLM calls.
 
 ## Stack and Commands
 
-- TypeScript ESM (`"type": "module"`, strict `tsconfig`), **zero runtime dependencies**.
-- `npm run typecheck` (`tsc --noEmit`)
-- `npm test` (build + Vitest + release tests)
-- `npm run test:coverage` (V8 coverage report; gates: 90% statements, 85% branches, 90% functions, 90% lines)
-- `make build` (`tsc` → `dist/` + executable CLI binary)
-- `npm pack --dry-run` (verify publish artifact contents)
+- `make version` — Print current SemVer from `Cargo.toml`
+- `make check` — Run `fmt`, `lint`, and `test`
+- `make fmt` (`cargo fmt --check`)
+- `make lint` (`cargo clippy --all-targets -- -D warnings`)
+- `make test` (`cargo test` — unit + E2E tests in `tests/e2e.rs`)
+- `make build` (`cargo build --release`)
+- `make install` (`cargo install --path . --force`)
+- `make package` (`dist/harriet-vX.Y.Z-<os>-<arch>.tar.gz` + `.sha256`)
+- `make bump-patch|bump-minor|bump-major|bump-auto` / `make release-dry-run` / `make release-*`
 
 ## Architecture (`src/`)
 
-- `config/` — zero-dependency block+flow YAML & JSON parser (`yaml.ts`), composable presets (`presets.ts`), XDG-aware paths (`paths.ts`), schema validation & layering (`schema.ts`, `rules.ts`).
-- `core/` — `facts.ts` (Git + ledger fact derivation), `triage.ts` (locale-aware prompt triage), `policy.ts` (condition matching, bypass gating, dedupe, lint), `test-commands.ts`, `facts-cache.ts` (TTL + ledger-size validated cache), `ledger.ts`, `orchestrator.ts` (prompt/tool turn runner & budgets).
-- `runtime/` — `host-runtime.ts` (canonical stateful event pipeline shared across hosts).
-- `adapters/` — thin host protocol translators (`claude-code.ts`, `codex.ts`, `antigravity.ts`, `opencode.ts`, `pi.ts`).
-- `cli/` — `harriet.ts` (`init`, `on`, `eval`, `doctor`, `rules`, `lint`, `log`, `status`, `stats`).
-- `release/` — SemVer parsing and Conventional Commit release helpers.
+- `config/` — `paths.rs` (XDG + `~/.harriet/rules.yaml`), `presets.rs` (`safety`, `verification`, `spec-driven`, `clarify`, `artifacts`), `schema.rs` (strict `deny_unknown_fields` YAML/JSON layering with `PartialHarrietConfig`, explicit `extends: []`, and `HARRIET_MODE`).
+- `core/` — `facts.rs` (Git `--numstat` + `**` glob matcher + TTL facts cache + ledger facts), `triage.rs`, `policy.rs` (`path_glob`, `gate_rewrite`, `max_continuations`, `nudge_budget_bytes`, `explain_rule`), `test_commands.rs`, `ledger.rs` (append-only JSONL + `prune_ledger`), `lint.rs`, `rule_test.rs` (declarative `.harriet-tests.yaml` runner).
+- `runtime/` — `host_runtime.rs` (canonical stateful event pipeline + `SessionStart`/`PostCompact` open-state restoration).
+- `adapters/` — stdin/stdout protocol translators for `codex`, `claude-code`, `antigravity`, `opencode`, `pi` (including `updatedInput` for `gate_rewrite`), and canonical `eval` JSON for `lens`.
+- `installer.rs` — safe, idempotent hook installer/uninstaller preserving unrelated user hooks.
+- `main.rs` — CLI entry point (`init`, `install`, `uninstall`, `on`, `eval`, `explain`, `test`, `doctor`, `rules`, `lint`, `log`, `status`, `stats`, `version`).
 
 ## Invariants (Critical)
 
-1. **Zero runtime dependencies** in `src/`. Only Node built-ins (`node:*`) and internal modules.
-2. **No LLM calls** anywhere in policy, triage, fact collection, runtime, or CLI paths.
-3. Tests must inject I/O or use disposable temp directories — never touch real user config/ledger/cache paths.
-4. `harriet on` always fails open on `stdout` (`{}` exit `0`) while surfacing config/JSON diagnostics on `stderr`.
-5. `loop-break` sets `allow_bypass_permissions: false` and must not be suppressed by `bypassPermissions`.
-
-## Spec-Driven Workflow
-
-- Before changing runtime behavior, consult `docs/specs/SPEC-INDEX.md` and compare the change with the owning specification (`SPEC-013`…`SPEC-019`).
-- Update the owning spec (status, evidence, Given/When/Then criteria) or add a new spec from `docs/specs/_TEMPLATE.md` when behavior changes; update `docs/specs/SPEC-ISSUES.md` when resolving discrepancies.
-- For internal-only refactors with no contract change, record `Spec impact: none`.
-- Record user-facing changes under `[Unreleased]` in `CHANGELOG.md`.
+1. **No LLM / network calls** in policy evaluation, triage, fact collection, or CLI hooks.
+2. **Never touch real user config/ledger/hooks** (`~/.harriet/rules.yaml`, `~/.codex/hooks.json`, `~/.gemini/config/hooks.json`) in tests; use temp dirs.
+3. **`harriet on` always fails open** on `stdout` (`{}` exit `0`) while surfacing diagnostics on `stderr`.
+4. **`loop-break` sets `allow_bypass_permissions: false`** and must never be suppressed by `bypassPermissions`.

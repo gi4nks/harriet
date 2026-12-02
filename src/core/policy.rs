@@ -1,0 +1,531 @@
+use crate::config::schema::{HarrietLimitsConfig, HarrietMode};
+use crate::core::facts::match_glob;
+use crate::core::ledger::LedgerRecord;
+use crate::core::triage::{Band, TurnFacts};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleAction {
+    InjectNudge,
+    InjectContext,
+    RequireClarify,
+    GateDeny,
+    GateRewrite,
+    StopVeto,
+    #[default]
+    LogOnly,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct RuleWhen {
+    pub event: Option<String>,
+    pub tool: Option<String>,
+    pub arg_match: Option<String>,
+    pub path_glob: Option<String>,
+    pub same_failure_gte: Option<usize>,
+    pub edits_since_test_gte: Option<usize>,
+    pub completion_claim: Option<bool>,
+    pub verification_missing: Option<bool>,
+    pub source_touched: Option<bool>,
+    pub substantive: Option<bool>,
+    pub tests_untouched: Option<bool>,
+    pub specs_present: Option<bool>,
+    pub specs_untouched: Option<bool>,
+    pub changelog_untouched: Option<bool>,
+    pub intent: Option<String>,
+    pub prompt_tokens_lte: Option<usize>,
+    pub prompt_has_deictic: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct RuleThen {
+    pub action: RuleAction,
+    pub reason: Option<String>,
+    pub text: Option<String>,
+    pub dedupe_scope: Option<String>,
+    pub rewrite_pattern: Option<String>,
+    pub rewrite_replace: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub allow_bypass_permissions: Option<bool>,
+    #[serde(default)]
+    pub when: RuleWhen,
+    pub then: RuleThen,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MatchedAction {
+    pub rule_id: String,
+    pub action: RuleAction,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rewritten_args: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PolicyDecision {
+    pub band: Band,
+    pub actions: Vec<MatchedAction>,
+    pub observed_only: bool,
+}
+
+fn rule_matches(rule: &Rule, facts: &TurnFacts) -> bool {
+    let w = &rule.when;
+    if let Some(ev) = &w.event {
+        if !facts.event.eq_ignore_ascii_case(ev) {
+            return false;
+        }
+    }
+    if let Some(tool) = &w.tool {
+        let Some(ft) = &facts.tool else {
+            return false;
+        };
+        if !ft.eq_ignore_ascii_case(tool) {
+            return false;
+        }
+    }
+    if let Some(pat) = &w.arg_match {
+        let hay = facts.args.as_deref().unwrap_or("");
+        match Regex::new(pat) {
+            Ok(re) if re.is_match(hay) => {}
+            _ => return false,
+        }
+    }
+    if let Some(glob) = &w.path_glob {
+        let hay = facts.args.as_deref().unwrap_or("");
+        if !match_glob(glob, hay) {
+            return false;
+        }
+    }
+    if let Some(n) = w.same_failure_gte {
+        if facts.same_failure_count < n {
+            return false;
+        }
+    }
+    if let Some(n) = w.edits_since_test_gte {
+        if facts.edits_since_test < n {
+            return false;
+        }
+    }
+    if let Some(b) = w.completion_claim {
+        if facts.completion_claim != b {
+            return false;
+        }
+    }
+    if let Some(b) = w.verification_missing {
+        if facts.verification_missing != b {
+            return false;
+        }
+    }
+    if let Some(b) = w.source_touched {
+        if facts.source_touched != b {
+            return false;
+        }
+    }
+    if let Some(b) = w.substantive {
+        if facts.substantive != b {
+            return false;
+        }
+    }
+    if let Some(b) = w.tests_untouched {
+        if facts.tests_untouched != b {
+            return false;
+        }
+    }
+    if let Some(b) = w.specs_present {
+        if facts.specs_present != b {
+            return false;
+        }
+    }
+    if let Some(b) = w.specs_untouched {
+        if facts.specs_untouched != b {
+            return false;
+        }
+    }
+    if let Some(b) = w.changelog_untouched {
+        if facts.changelog_untouched != b {
+            return false;
+        }
+    }
+    if let Some(intent_pat) = &w.intent {
+        if !intent_pat
+            .split('|')
+            .any(|p| p.trim().eq_ignore_ascii_case(&facts.intent))
+        {
+            return false;
+        }
+    }
+    if let Some(max_tok) = w.prompt_tokens_lte {
+        if facts.prompt_tokens > max_tok {
+            return false;
+        }
+    }
+    if let Some(b) = w.prompt_has_deictic {
+        if facts.has_deictic != b {
+            return false;
+        }
+    }
+    true
+}
+
+fn already_nudged_in_session(rule: &Rule, facts: &TurnFacts, ledger: &[LedgerRecord]) -> bool {
+    if rule.then.dedupe_scope.as_deref() == Some("none") {
+        return false;
+    }
+    ledger.iter().any(|r| {
+        r.session == facts.session
+            && r.rule_id.as_deref() == Some(rule.id.as_str())
+            && r.band == "nudge"
+    })
+}
+
+pub fn evaluate_rules(
+    rules: &[Rule],
+    facts: &TurnFacts,
+    ledger: &[LedgerRecord],
+    mode: HarrietMode,
+    bypass_permissions: bool,
+    limits: &HarrietLimitsConfig,
+) -> PolicyDecision {
+    let mut actions = Vec::new();
+    let mut band = Band::Pass;
+    let mut nudge_bytes_used = 0usize;
+
+    let prior_stop_vetos = ledger
+        .iter()
+        .filter(|r| r.session == facts.session && r.action == "stop_veto")
+        .count();
+
+    for rule in rules.iter().filter(|r| r.enabled) {
+        if !rule_matches(rule, facts) {
+            continue;
+        }
+        // Invariant: `loop-break` sets `allow_bypass_permissions: false` and MUST NOT be suppressed.
+        if bypass_permissions && rule.allow_bypass_permissions != Some(false) {
+            continue;
+        }
+        if rule.then.action == RuleAction::StopVeto && prior_stop_vetos >= limits.max_continuations
+        {
+            continue;
+        }
+        if matches!(
+            rule.then.action,
+            RuleAction::InjectNudge | RuleAction::InjectContext
+        ) && already_nudged_in_session(rule, facts, ledger)
+        {
+            continue;
+        }
+
+        let mut msg = rule
+            .then
+            .reason
+            .clone()
+            .or_else(|| rule.then.text.clone())
+            .unwrap_or_else(|| format!("Rule `{}` triggered", rule.id));
+
+        if matches!(
+            rule.then.action,
+            RuleAction::InjectNudge | RuleAction::InjectContext
+        ) {
+            let budget = limits.nudge_budget_bytes;
+            if budget == 0 || nudge_bytes_used >= budget {
+                continue;
+            }
+            let remaining = budget - nudge_bytes_used;
+            if msg.len() > remaining {
+                if nudge_bytes_used > 0 {
+                    continue;
+                }
+                msg = msg.chars().take(remaining).collect();
+            }
+            nudge_bytes_used += msg.len();
+        }
+
+        match rule.then.action {
+            RuleAction::GateDeny | RuleAction::StopVeto | RuleAction::RequireClarify => {
+                band = Band::Block;
+            }
+            RuleAction::InjectNudge | RuleAction::InjectContext | RuleAction::GateRewrite => {
+                if band != Band::Block {
+                    band = Band::Nudge;
+                }
+            }
+            RuleAction::LogOnly => {}
+        }
+
+        let rewritten_args = if rule.then.action == RuleAction::GateRewrite {
+            if let (Some(pat), Some(rep), Some(orig)) = (
+                &rule.then.rewrite_pattern,
+                &rule.then.rewrite_replace,
+                &facts.args,
+            ) {
+                Regex::new(pat)
+                    .ok()
+                    .map(|re| re.replace_all(orig, rep.as_str()).to_string())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        actions.push(MatchedAction {
+            rule_id: rule.id.clone(),
+            action: rule.then.action,
+            message: msg,
+            rewritten_args,
+        });
+    }
+
+    let observed_only = mode == HarrietMode::Observe;
+    if observed_only {
+        band = Band::Pass;
+    }
+
+    PolicyDecision {
+        band,
+        actions,
+        observed_only,
+    }
+}
+
+pub fn explain_rule(rule: &Rule, facts: &TurnFacts) -> Vec<String> {
+    let w = &rule.when;
+    let mut lines = Vec::new();
+    let mark = |ok: bool| if ok { "✓" } else { "✗" };
+
+    if let Some(ev) = &w.event {
+        let ok = facts.event.eq_ignore_ascii_case(ev);
+        lines.push(format!(
+            "{} event={} (actual={})",
+            mark(ok),
+            ev,
+            facts.event
+        ));
+    }
+    if let Some(tool) = &w.tool {
+        let actual = facts.tool.as_deref().unwrap_or("<none>");
+        let ok = facts
+            .tool
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case(tool));
+        lines.push(format!("{} tool={} (actual={})", mark(ok), tool, actual));
+    }
+    if let Some(pat) = &w.arg_match {
+        let hay = facts.args.as_deref().unwrap_or("");
+        let ok = Regex::new(pat).is_ok_and(|re| re.is_match(hay));
+        lines.push(format!("{} arg_match=/{}/ (args={:?})", mark(ok), pat, hay));
+    }
+    if let Some(glob) = &w.path_glob {
+        let hay = facts.args.as_deref().unwrap_or("");
+        let ok = match_glob(glob, hay);
+        lines.push(format!("{} path_glob={} (args={:?})", mark(ok), glob, hay));
+    }
+    if let Some(n) = w.same_failure_gte {
+        let ok = facts.same_failure_count >= n;
+        lines.push(format!(
+            "{} same_failure_gte={} (actual={})",
+            mark(ok),
+            n,
+            facts.same_failure_count
+        ));
+    }
+    if let Some(n) = w.edits_since_test_gte {
+        let ok = facts.edits_since_test >= n;
+        lines.push(format!(
+            "{} edits_since_test_gte={} (actual={})",
+            mark(ok),
+            n,
+            facts.edits_since_test
+        ));
+    }
+    if let Some(b) = w.completion_claim {
+        let ok = facts.completion_claim == b;
+        lines.push(format!(
+            "{} completion_claim={} (actual={})",
+            mark(ok),
+            b,
+            facts.completion_claim
+        ));
+    }
+    if let Some(b) = w.verification_missing {
+        let ok = facts.verification_missing == b;
+        lines.push(format!(
+            "{} verification_missing={} (actual={})",
+            mark(ok),
+            b,
+            facts.verification_missing
+        ));
+    }
+    if let Some(b) = w.source_touched {
+        let ok = facts.source_touched == b;
+        lines.push(format!(
+            "{} source_touched={} (actual={})",
+            mark(ok),
+            b,
+            facts.source_touched
+        ));
+    }
+    if let Some(b) = w.substantive {
+        let ok = facts.substantive == b;
+        lines.push(format!(
+            "{} substantive={} (actual={})",
+            mark(ok),
+            b,
+            facts.substantive
+        ));
+    }
+    if let Some(intent) = &w.intent {
+        let ok = intent
+            .split('|')
+            .any(|p| p.trim().eq_ignore_ascii_case(&facts.intent));
+        lines.push(format!(
+            "{} intent={} (actual={})",
+            mark(ok),
+            intent,
+            facts.intent
+        ));
+    }
+    if lines.is_empty() {
+        lines.push("✓ (unconditional rule)".into());
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::presets::preset_rules;
+
+    #[test]
+    fn blocks_destructive_shell_and_never_suppresses_loop_break() {
+        let mut rules = preset_rules("safety").unwrap();
+        rules.extend(preset_rules("verification").unwrap());
+
+        let rm_facts = TurnFacts {
+            event: "PreToolUse".into(),
+            tool: Some("Bash".into()),
+            args: Some("rm -rf /tmp/everything".into()),
+            ..Default::default()
+        };
+        let limits = HarrietLimitsConfig::default();
+        let d1 = evaluate_rules(&rules, &rm_facts, &[], HarrietMode::Enforce, false, &limits);
+        assert_eq!(d1.band, Band::Block);
+
+        // With bypass_permissions=true, safety rule is bypassed, but loop-break is NEVER bypassed
+        let loop_facts = TurnFacts {
+            event: "PreToolUse".into(),
+            tool: Some("Bash".into()),
+            args: Some("cargo test".into()),
+            same_failure_count: 3,
+            ..Default::default()
+        };
+        let d2 = evaluate_rules(
+            &rules,
+            &loop_facts,
+            &[],
+            HarrietMode::Enforce,
+            true,
+            &limits,
+        );
+        assert_eq!(d2.band, Band::Block);
+        assert!(d2.actions.iter().any(|a| a.rule_id == "loop-break"));
+    }
+
+    #[test]
+    fn observe_mode_downgrades_band_to_pass() {
+        let rules = preset_rules("safety").unwrap();
+        let facts = TurnFacts {
+            event: "PreToolUse".into(),
+            tool: Some("Bash".into()),
+            args: Some("git push --force origin main".into()),
+            ..Default::default()
+        };
+        let limits = HarrietLimitsConfig::default();
+        let dec = evaluate_rules(&rules, &facts, &[], HarrietMode::Observe, false, &limits);
+        assert_eq!(dec.band, Band::Pass);
+        assert!(dec.observed_only);
+        assert!(!dec.actions.is_empty());
+    }
+
+    #[test]
+    fn enforces_max_continuations_and_nudge_budget_bytes() {
+        let rules = preset_rules("verification").unwrap();
+        let stop_facts = TurnFacts {
+            event: "Stop".into(),
+            session: "s-budget".into(),
+            completion_claim: true,
+            verification_missing: true,
+            ..Default::default()
+        };
+        let limits = HarrietLimitsConfig {
+            max_continuations: 1,
+            nudge_budget_bytes: 20,
+            ..Default::default()
+        };
+        let d1 = evaluate_rules(
+            &rules,
+            &stop_facts,
+            &[],
+            HarrietMode::Enforce,
+            false,
+            &limits,
+        );
+        assert_eq!(d1.band, Band::Block);
+
+        let prior = vec![LedgerRecord {
+            ts: "1".into(),
+            host: "codex".into(),
+            session: "s-budget".into(),
+            event: "Stop".into(),
+            rule_id: Some("completion-verification".into()),
+            band: "block".into(),
+            action: "stop_veto".into(),
+            bytes_injected: 0,
+            outcome: Some("block".into()),
+            signature: None,
+            tool: None,
+        }];
+        let d2 = evaluate_rules(
+            &rules,
+            &stop_facts,
+            &prior,
+            HarrietMode::Enforce,
+            false,
+            &limits,
+        );
+        assert_eq!(d2.band, Band::Pass);
+
+        let nudge_facts = TurnFacts {
+            event: "PreToolUse".into(),
+            session: "s-budget".into(),
+            edits_since_test: 1,
+            ..Default::default()
+        };
+        let dn = evaluate_rules(
+            &rules,
+            &nudge_facts,
+            &[],
+            HarrietMode::Enforce,
+            false,
+            &limits,
+        );
+        assert_eq!(dn.band, Band::Nudge);
+        assert!(dn.actions[0].message.len() <= 20);
+    }
+}

@@ -1,7 +1,9 @@
-import { createOpenCodePlugin } from "harriet/adapters/opencode";
+import { execFileSync } from "node:child_process";
 
-export default function registerHarrietOpenCode(ctx?: { directory?: string }) {
-  return createOpenCodePlugin({
-    cwd: () => ctx?.directory ?? process.cwd(),
+export function runHarrietHook(event: string, payload: unknown): unknown {
+  const out = execFileSync("harriet", ["on", "--host", "opencode", event], {
+    input: JSON.stringify(payload ?? {}),
+    encoding: "utf8",
   });
+  return JSON.parse(out || "{}");
 }

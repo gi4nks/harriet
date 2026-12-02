@@ -3,53 +3,38 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['v[0-9]*']
   pull_request:
-    types: [opened, edited, reopened, synchronize]
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
-  quality:
-    runs-on: ubuntu-latest
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - if: startsWith(github.ref, 'refs/tags/')
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: npm run version:check -- "${RELEASE_TAG}"
-      - if: "!startsWith(github.ref, 'refs/tags/')"
-        run: npm run version:check
-      - run: npm audit --audit-level=high
-      - run: npm run test:coverage
-      - run: npm run typecheck
-      - run: make build
-      - name: Check PR title (Conventional Commits)
-        if: github.event_name == 'pull_request'
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: node scripts/check-commits.mjs --env PR_TITLE
-      - name: Check pushed commits (Conventional Commits)
-        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-          AFTER_SHA: ${{ github.sha }}
-        run: node scripts/check-commits.mjs --range "${BEFORE_SHA}..${AFTER_SHA}"
-      - run: node --test scripts/release.test.mjs
-      - run: npm pack --dry-run
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: coverage-report
-          path: |
-            coverage/lcov.info
-            coverage/lcov-report/
-          if-no-files-found: ignore
+          components: clippy, rustfmt
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit and E2E tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release

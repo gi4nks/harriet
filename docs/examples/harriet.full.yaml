@@ -3,12 +3,13 @@ version: 1
 mode: enforce                 # enforce | observe
 
 extends:
-  - preset:safety             # destructive shell, env reads, destructive git, force push, dep review
-  - preset:verification       # loop-break (3x failure), test-after-edits, completion-verification, tests-sync
+  - safety                    # destructive shell, env reads, destructive git, force push, dep review
+  - verification              # loop-break (3x failure), test-after-edits, completion-verification, tests-sync
   # Opt-in presets:
-  # - preset:spec-driven      # spec-preflight & spec-sync (when specs dir exists)
-  # - preset:clarify          # clarify-deictic for ambiguous short prompts
-  # - preset:artifacts        # feature-report HTML nudge for structured analysis
+  # - spec-driven             # spec-preflight & spec-sync (when specs dir exists)
+  # - clarify                 # clarify-deictic for ambiguous short prompts
+  # - artifacts               # feature-report HTML nudge for structured analysis
+  # Set `extends: []` to disable all built-in presets.
 
 paths:
   source:
@@ -36,10 +37,12 @@ detection:
 
 limits:
   clarifyDeicticTokens: 8
+  featureReportMaxChars: 500
+  patchLines: 20
   sameFailureLimit: 3
   maxContinuations: 1
-  nudgeBudgetBytes: 500
   openStateMaxChars: 2500
+  nudgeBudgetBytes: 500
   gitTimeoutMs: 1000
   factsCacheTtlMs: 3000
 
@@ -49,13 +52,29 @@ limits:
 #   cacheDir: "~/.cache/harriet"
 
 rules:
-  - id: deny-force-push
-    allowBypassPermissions: false
-
   - id: deny-prod-delete
+    allow_bypass_permissions: false
     when:
       tool: Bash
       arg_match: "kubectl\\s+delete\\s+(namespace|ns)\\s+prod"
     then:
       action: gate_deny
       reason: "Blocked: review production namespace deletion manually."
+
+  - id: protect-env-edits
+    when:
+      tool: Edit
+      path_glob: "**/.env*"
+    then:
+      action: gate_deny
+      reason: "Blocked: do not modify .env files directly."
+
+  - id: rewrite-force-push
+    when:
+      tool: Bash
+      arg_match: "git\\s+push\\s+--force\\b"
+    then:
+      action: gate_rewrite
+      reason: "Rewrote --force to --force-with-lease"
+      rewrite_pattern: "--force\\b"
+      rewrite_replace: "--force-with-lease"

@@ -2,117 +2,78 @@ name: Release
 
 on:
   push:
-    tags: ['v[0-9]*.[0-9]*.[0-9]*']
-  workflow_dispatch:
-    inputs:
-      mode:
-        description: Choose auto to bootstrap when no SemVer tag exists, otherwise release
-        required: true
-        type: choice
-        options:
-          - auto
-          - release
-          - bootstrap
-        default: auto
+    tags:
+      - "v*.*.*"
 
 permissions:
   contents: write
 
-concurrency:
-  group: release
-  cancel-in-progress: false
-
 jobs:
-  release:
-    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x86_64
+          - os: macos-latest
+            platform: macos-arm64
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - name: Configure release commit identity
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-      - name: Verify tag matches package version
-        if: github.event_name == 'push'
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: npm run version:check -- "${RELEASE_TAG}"
-      - name: Verify current version metadata
-        if: github.event_name == 'workflow_dispatch'
-        run: npm run version:check
-      - run: npm audit --audit-level=high
-      - run: npm run typecheck
-      - run: npm run test:coverage
-      - run: make build
-      - run: node --test scripts/release.test.mjs
-      - run: npm pack --dry-run
-      - name: Prepare semantic version and tag
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          RELEASE_MODE: ${{ inputs.mode }}
-        run: |
-          RELEASE_MODE="${RELEASE_MODE:-auto}"
-          case "$RELEASE_MODE" in
-            auto)
-              if git tag --list 'v[0-9]*' | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
-                RELEASE_MODE=release
-              else
-                RELEASE_MODE=bootstrap
-              fi
-              ;;
-            release|bootstrap) ;;
-            *) echo "Invalid release mode '${RELEASE_MODE}'. Choose auto, bootstrap, or release." >&2; exit 2 ;;
-          esac
 
-          echo "Resolved release mode: ${RELEASE_MODE}"
-          if [ "$RELEASE_MODE" = "bootstrap" ]; then
-            npm run release:bootstrap
-            VERSION="$(node -p "require('./package.json').version")"
-            RELEASE_TAG="v${VERSION}"
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify fmt, clippy, and tests
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package release archive
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PKG="harriet-${TAG}-${{ matrix.platform }}"
+          mkdir -p "dist/${PKG}"
+          cp target/release/harriet README.md CHANGELOG.md "dist/${PKG}/"
+          tar -czf "${PKG}.tar.gz" -C dist "${PKG}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256"
           else
-            if ! git tag --list 'v[0-9]*' | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
-              echo "No SemVer baseline tag exists. Run this workflow with mode 'bootstrap' first." >&2
-              exit 1
-            fi
-            npm run release:apply
-            RELEASE_TAG="$(git describe --tags --exact-match HEAD)"
+            shasum -a 256 "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256"
           fi
-          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
-      - name: Initialize tag from pushed release
-        if: github.event_name == 'push'
-        run: echo "RELEASE_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
-      - name: Verify and build prepared version
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          npm run version:check -- "${RELEASE_TAG}"
-          make build
-      - name: Extract release notes
-        run: node scripts/release-notes.mjs "${RELEASE_TAG}" --out release-notes.md
-      - name: Pack distribution tarball and checksum
-        id: pack
-        run: |
-          TARBALL=$(npm pack --silent)
-          shasum -a 256 "${TARBALL}" > "${TARBALL}.sha256"
-          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
-      - name: Push prepared version and tag
-        if: github.event_name == 'workflow_dispatch'
-        run: git push origin "HEAD:refs/heads/main" "refs/tags/${RELEASE_TAG}"
-      - name: Create or update GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARBALL: ${{ steps.pack.outputs.tarball }}
-        run: |
-          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release edit "${RELEASE_TAG}" --title "Harriet ${RELEASE_TAG}" --notes-file release-notes.md
-            gh release upload "${RELEASE_TAG}" "${TARBALL}" "${TARBALL}.sha256" --clobber
-          else
-            gh release create "${RELEASE_TAG}" "${TARBALL}" "${TARBALL}.sha256" --verify-tag --title "Harriet ${RELEASE_TAG}" --notes-file release-notes.md
-          fi
+
+      - name: Upload package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: harriet-${{ matrix.platform }}
+          path: |
+            *.tar.gz
+            *.tar.gz.sha256
+
+  publish:
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/*.tar.gz
+            artifacts/*.sha256

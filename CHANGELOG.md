@@ -6,26 +6,26 @@ All notable changes to Harriet are documented here. This project follows
 
 ## [Unreleased]
 
-### Added
-- **Claude Code adapter (`src/adapters/claude-code.ts`)** and **native Antigravity adapter (`src/adapters/antigravity.ts`)**, plus ready-to-use hook examples under `docs/examples/`.
-- **Canonical `HostRuntime` (`src/runtime/host-runtime.ts`)** unifying stateful verification, loop breaking, fact caching, and JSONL ledger tracking across hosts, including `createOpenCodePlugin` and `createPiExtension` factories.
-- **Declarative YAML/JSON configuration (`harriet.yaml` / `.harriet.json`)** with a zero-dependency block+flow YAML parser (`src/config/yaml.ts`), strict schema validation, and composable presets (`safety`, `verification`, and opt-in `spec-driven`, `clarify`, `artifacts`).
-- **XDG-aware configuration, state, and user-scoped cache paths** (`src/config/paths.ts`) with `HARRIET_CONFIG`, `HARRIET_HOME`, `HARRIET_STATE_DIR`, and `HARRIET_CACHE_DIR` overrides.
-- **Configurable project detection & limits**: configurable `paths.{source,tests,specs,changelog}`, `detection.{locales,substantiveDiffLines,testCommands}`, `limits`, and per-rule `allowBypassPermissions`.
-- **Developer CLI DX commands**: `harriet init`, `harriet eval`, `harriet doctor`, `harriet stats`, `--help`, `--version`, `--json` output, and `--host` selection on `harriet on`.
-- **GitHub SemVer release workflow** (`.github/workflows/release.yml`): supports a manual `auto`, `bootstrap`, or `release` run from GitHub Actions; `auto` bootstraps when no SemVer baseline exists and selects the next release afterward. It runs quality/build checks and publishes the release commit, tag, tarball, and SHA-256 asset. npm publishing remains manual.
-- **Open-source community files**: `CONTRIBUTING.md`, `SECURITY.md`, GitHub issue/PR templates, and `npm pack --dry-run` verification in CI.
+## [0.2.0] (2026-12-02)
 
-### Changed
-- **Focused Harriet on Host Policy Guardrails** (split out the experimental embedded goal engine onto branch `backup/embedded-engine-wip` and removed private lab hosts/references).
-- **Neutralized default policy**: `safety` + `verification` presets are active by default; spec-driven, deictic clarification, HTML artifact nudges, and Italian NLP patterns (`locales: ["it"]`) are now opt-in.
-- Standardized injected rule tags on `[harriet:<ruleId>]` and Pi custom message type on `harriet`; renamed `deny-secrets` to `deny-destructive-shell` with expanded destructive command patterns.
+### Added
+- **Safe hook installer/uninstaller (`src/installer.rs`)**: `harriet install --host <claude-code|codex|antigravity> [--target <path>]` and `harriet uninstall` idempotently merge/remove Harriet hooks while preserving unrelated user hooks.
+- **End-to-end `gate_rewrite`**: `rewrite_pattern` and `rewrite_replace` in `then` (validated by `harriet lint`), emitted as `updatedInput: { command }` on Claude Code/Codex/Antigravity and `rewrittenArgs` in canonical `harriet eval` JSON.
+- **Declarative rule testing (`src/core/rule_test.rs`)**: `harriet test [file]` (default `.harriet-tests.yaml`) asserting `band`, `decision`, `matched_rule`, and `rewritten_args`.
+- **Ledger filtering & retention**: `harriet log [n] [--session <id>] [--host <host>] [--band <band>] [--json] [--prune <days>]`.
+- **File-level `Edit`/`Write` path protection**: `path_glob` condition with full `**` glob matching.
+- **Explainability**: `harriet explain <rule-id>` and `harriet eval --explain`.
+- **Architectural upgrades**: strict `#[serde(deny_unknown_fields)]` schema validation, `git diff --numstat` + TTL facts cache (`factsCacheTtlMs`), `maxContinuations` & `nudgeBudgetBytes` enforcement, and `SessionStart`/`PostCompact` open-state restoration.
 
 ### Fixed
-- **`# extends: defaults` header bug**: recognized anywhere in leading comments instead of failing silently when preceded by another comment line.
-- **`bypassPermissions` handling**: evaluated before category winner selection and respected per rule (`allow_bypass_permissions: false` keeps `loop-break` active).
-- **Facts cache staleness**: added `factsCacheTtlMs` expiration, ledger byte-size mismatch checks, and explicit cache invalidation on `post_tool` / `post_bash` / `post_edit`.
-- **Codex multi-nudge delivery & CLI diagnostics**: merged multiple allowed nudges in a single `additionalContext` response and surfaced invalid config/JSON diagnostics on `stderr` while keeping fail-open `{}` on `stdout`.
-- **Pi & OpenCode adapter parity**: fixed Pi session deduplication across `input` and `before_agent_start`, forwarded tool failure/edit counts to `tool_call`, passed `event: "stop"` on `agent_settled`, and removed redundant prompt `collect` calls from OpenCode `tool.execute.before`.
-- **Strict policy linting & timer cleanup**: flagged unknown `when`/`then` keys and invalid regexes in `harriet lint`, and cleared `setTimeout` timers cleanly in `runStage2Budgeted`.
-- Reset `sameFailureCount` (`loop-break`) when a successful `tool_result` or passing `test_run` occurs after earlier failures.
+- **Config layering (`src/config/schema.rs`)**: `PartialHarrietConfig` preserves inherited global fields when omitted in project config and allows explicit `extends: []` to clear default presets.
+- **SemVer tooling (`Makefile`, `scripts/bump-version.py`)**: added `version`, `check`, `bump-*`, and `release-dry-run` targets, and fixed `CHANGELOG.md` insertion under `## [Unreleased]`.
+
+## [0.1.0] (2026-12-02)
+
+### Changed
+- **Pure-Rust rewrite**: replaced the Node.js/TypeScript runtime with a single zero-C Rust binary (`Cargo.toml`) for ~2–4 ms hook startup latency.
+- **Configuration & Presets (`src/config/`)**: YAML/JSON schema layering across global (`HARRIET_CONFIG`, XDG, `~/.harriet/rules.yaml`) and project (`.harriet.yaml`/`.harriet.json`) configs with `safety`, `verification`, `spec-driven`, `clarify`, and `artifacts` presets.
+- **Deterministic Core (`src/core/`)**: Git + ledger fact derivation, locale-aware triage, append-only JSONL ledger, rule linting, `HARRIET_MODE=observe`, and unbypassable `loop-break` (`allow_bypass_permissions: false`).
+- **Adapters & CLI (`src/adapters/`, `src/main.rs`)**: stdin/stdout hook support for `codex`, `claude-code`, `antigravity`, `opencode`, and `pi`, canonical `harriet eval` output for `lens`, plus `init`, `on`, `doctor`, `rules`, `lint`, `log`, `status`, `stats`, and `version`.
+- **CI/CD & Tooling**: added `Makefile` + `scripts/bump-version.py` SemVer automation, `.github/workflows/{ci,release}.yml`, `.gitea/workflows/ci.yml`, and full E2E binary integration tests (`tests/e2e.rs`).

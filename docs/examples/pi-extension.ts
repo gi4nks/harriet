@@ -1,7 +1,9 @@
-import { createPiExtension, type PiApi } from "harriet/adapters/pi";
+import { execFileSync } from "node:child_process";
 
-export default function register(pi: PiApi) {
-  createPiExtension(pi, {
-    cwd: () => process.cwd(),
+export function runHarrietExtension(event: string, payload: unknown): unknown {
+  const out = execFileSync("harriet", ["on", "--host", "pi", event], {
+    input: JSON.stringify(payload ?? {}),
+    encoding: "utf8",
   });
+  return JSON.parse(out || "{}");
 }

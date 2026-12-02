@@ -1,0 +1,311 @@
+use crate::config::paths::{resolve_global_config_candidates, resolve_project_config_candidates};
+use crate::config::presets::{resolve_preset_rules, DEFAULT_PRESETS};
+use crate::core::policy::Rule;
+use crate::core::test_commands::DEFAULT_TEST_COMMAND_PATTERNS;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum HarrietMode {
+    #[default]
+    Enforce,
+    Observe,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct HarrietPathsConfig {
+    pub source: Vec<String>,
+    pub tests: Vec<String>,
+    pub specs: Vec<String>,
+    pub changelog: Vec<String>,
+}
+
+impl Default for HarrietPathsConfig {
+    fn default() -> Self {
+        Self {
+            source: vec!["src/**".into(), "packages/**/src/**".into()],
+            tests: vec![
+                "test/**".into(),
+                "tests/**".into(),
+                "**/*.test.*".into(),
+                "**/*.spec.*".into(),
+            ],
+            specs: vec!["docs/specs/**".into()],
+            changelog: vec!["CHANGELOG.md".into(), "docs/changelog/**".into()],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct HarrietDetectionConfig {
+    pub locales: Vec<String>,
+    pub substantive_diff_lines: usize,
+    pub test_commands: Vec<String>,
+}
+
+impl Default for HarrietDetectionConfig {
+    fn default() -> Self {
+        Self {
+            locales: vec!["en".into()],
+            substantive_diff_lines: 20,
+            test_commands: DEFAULT_TEST_COMMAND_PATTERNS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct HarrietLimitsConfig {
+    pub clarify_deictic_tokens: usize,
+    pub feature_report_max_chars: usize,
+    pub patch_lines: usize,
+    pub same_failure_limit: usize,
+    pub max_continuations: usize,
+    pub open_state_max_chars: usize,
+    pub nudge_budget_bytes: usize,
+    pub git_timeout_ms: u64,
+    pub facts_cache_ttl_ms: u64,
+}
+
+impl Default for HarrietLimitsConfig {
+    fn default() -> Self {
+        Self {
+            clarify_deictic_tokens: 8,
+            feature_report_max_chars: 500,
+            patch_lines: 20,
+            same_failure_limit: 3,
+            max_continuations: 1,
+            open_state_max_chars: 2500,
+            nudge_budget_bytes: 500,
+            git_timeout_ms: 1000,
+            facts_cache_ttl_ms: 3000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct HarrietStorageConfig {
+    pub state_dir: Option<String>,
+    pub cache_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct HarrietConfig {
+    pub version: u32,
+    pub mode: HarrietMode,
+    pub extends: Vec<String>,
+    pub paths: HarrietPathsConfig,
+    pub detection: HarrietDetectionConfig,
+    pub limits: HarrietLimitsConfig,
+    pub storage: HarrietStorageConfig,
+    pub rules: Vec<Rule>,
+}
+
+impl Default for HarrietConfig {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            mode: HarrietMode::Enforce,
+            extends: DEFAULT_PRESETS.iter().map(|s| s.to_string()).collect(),
+            paths: HarrietPathsConfig::default(),
+            detection: HarrietDetectionConfig::default(),
+            limits: HarrietLimitsConfig::default(),
+            storage: HarrietStorageConfig::default(),
+            rules: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedConfig {
+    pub config: HarrietConfig,
+    pub effective_rules: Vec<Rule>,
+    pub sources: Vec<PathBuf>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PartialHarrietConfig {
+    version: Option<u32>,
+    mode: Option<HarrietMode>,
+    extends: Option<Vec<String>>,
+    paths: Option<HarrietPathsConfig>,
+    detection: Option<HarrietDetectionConfig>,
+    limits: Option<HarrietLimitsConfig>,
+    storage: Option<HarrietStorageConfig>,
+    rules: Option<Vec<Rule>>,
+}
+
+fn parse_partial_config_str(raw: &str, is_json: bool) -> Result<PartialHarrietConfig, String> {
+    if raw.trim().is_empty() {
+        return Ok(PartialHarrietConfig::default());
+    }
+    if is_json {
+        serde_json::from_str::<PartialHarrietConfig>(raw)
+            .map_err(|e| format!("Invalid JSON config: {}", e))
+    } else {
+        serde_yaml::from_str::<PartialHarrietConfig>(raw)
+            .map_err(|e| format!("Invalid YAML config: {}", e))
+    }
+}
+
+pub fn merge_rules(base: Vec<Rule>, overlay: Vec<Rule>) -> Vec<Rule> {
+    let mut map: HashMap<String, usize> = HashMap::new();
+    let mut out = Vec::new();
+    for r in base.into_iter().chain(overlay) {
+        if let Some(&idx) = map.get(&r.id) {
+            out[idx] = r;
+        } else {
+            map.insert(r.id.clone(), out.len());
+            out.push(r);
+        }
+    }
+    out
+}
+
+pub fn load_effective_config(cwd: &Path, home: &Path) -> Result<LoadedConfig, String> {
+    let mut cfg = HarrietConfig::default();
+    let mut sources = Vec::new();
+    let mut warnings = Vec::new();
+
+    if let Ok(mode_env) = std::env::var("HARRIET_MODE") {
+        if mode_env.trim().eq_ignore_ascii_case("observe") {
+            cfg.mode = HarrietMode::Observe;
+        }
+    }
+
+    // Load first existing global config
+    for cand in resolve_global_config_candidates(home) {
+        if cand.is_file() {
+            let raw = fs::read_to_string(&cand)
+                .map_err(|e| format!("Failed reading {}: {}", cand.display(), e))?;
+            let is_json = cand.extension().and_then(|e| e.to_str()) == Some("json");
+            let parsed = parse_partial_config_str(&raw, is_json)?;
+            cfg = apply_partial_config(cfg, parsed);
+            sources.push(cand);
+            break;
+        }
+    }
+
+    // Load first existing project config
+    for cand in resolve_project_config_candidates(cwd) {
+        if cand.is_file() {
+            let raw = fs::read_to_string(&cand)
+                .map_err(|e| format!("Failed reading {}: {}", cand.display(), e))?;
+            let is_json = cand.extension().and_then(|e| e.to_str()) == Some("json");
+            let parsed = parse_partial_config_str(&raw, is_json)?;
+            cfg = apply_partial_config(cfg, parsed);
+            sources.push(cand);
+            break;
+        }
+    }
+
+    // Re-apply HARRIET_MODE=observe override at highest precedence
+    if let Ok(mode_env) = std::env::var("HARRIET_MODE") {
+        if mode_env.trim().eq_ignore_ascii_case("observe") {
+            cfg.mode = HarrietMode::Observe;
+        }
+    }
+
+    let preset_rules = match resolve_preset_rules(&cfg.extends) {
+        Ok(r) => r,
+        Err(e) => {
+            warnings.push(e);
+            Vec::new()
+        }
+    };
+    let effective_rules = merge_rules(preset_rules, cfg.rules.clone())
+        .into_iter()
+        .filter(|r| r.enabled)
+        .collect();
+
+    Ok(LoadedConfig {
+        config: cfg,
+        effective_rules,
+        sources,
+        warnings,
+    })
+}
+
+fn apply_partial_config(base: HarrietConfig, overlay: PartialHarrietConfig) -> HarrietConfig {
+    let merged_rules = match overlay.rules {
+        Some(rules) => merge_rules(base.rules, rules),
+        None => base.rules,
+    };
+    let storage = match overlay.storage {
+        Some(s) => HarrietStorageConfig {
+            state_dir: s.state_dir.or(base.storage.state_dir),
+            cache_dir: s.cache_dir.or(base.storage.cache_dir),
+        },
+        None => base.storage,
+    };
+    HarrietConfig {
+        version: overlay.version.unwrap_or(base.version),
+        mode: overlay.mode.unwrap_or(base.mode),
+        extends: overlay.extends.unwrap_or(base.extends),
+        paths: overlay.paths.unwrap_or(base.paths),
+        detection: overlay.detection.unwrap_or(base.detection),
+        limits: overlay.limits.unwrap_or(base.limits),
+        storage,
+        rules: merged_rules,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn parses_yaml_and_overrides_preset_rules_by_id() {
+        let tmp = tempdir().unwrap();
+        let yaml = r#"
+version: 1
+mode: observe
+extends:
+  - safety
+rules:
+  - id: deny-force-push
+    enabled: false
+    when:
+      tool: Bash
+    then:
+      action: log_only
+"#;
+        fs::write(tmp.path().join(".harriet.yaml"), yaml).unwrap();
+        let loaded = load_effective_config(tmp.path(), tmp.path()).unwrap();
+        assert_eq!(loaded.config.mode, HarrietMode::Observe);
+        assert!(loaded
+            .effective_rules
+            .iter()
+            .all(|r| r.id != "deny-force-push"));
+        assert!(loaded
+            .effective_rules
+            .iter()
+            .any(|r| r.id == "deny-destructive-shell"));
+    }
+
+    #[test]
+    fn explicit_empty_extends_clears_default_presets() {
+        let tmp = tempdir().unwrap();
+        fs::write(
+            tmp.path().join(".harriet.yaml"),
+            "version: 1\nextends: []\n",
+        )
+        .unwrap();
+        let loaded = load_effective_config(tmp.path(), tmp.path()).unwrap();
+        assert!(loaded.config.extends.is_empty());
+        assert!(loaded.effective_rules.is_empty());
+    }
+}

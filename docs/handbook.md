@@ -1,183 +1,60 @@
 # Harriet Handbook
 
-This handbook is the comprehensive guide for operators and contributors using Harriet. Behavior contracts and Given/When/Then criteria live under [`docs/specs/`](specs/SPEC-INDEX.md).
+Harriet is a deterministic policy engine and stateful verification hook layer for coding agents. It is distributed as a single pure-Rust binary (`harriet`) with zero runtime dependencies and zero LLM calls.
 
-> **Trust boundary:** Harriet is a deterministic policy layer, not an operating-system, filesystem, or network sandbox. It only acts on events sent by a configured host integration, and the host applies the returned response. Keep OS permissions, containers, secret management, and manual code review enabled.
+## Core Principles
 
----
+1. **The model proposes; Harriet decides.** Policy evaluation, fact derivation, budgets, and audit logs live outside the model.
+2. **Fail-open hooks.** `harriet on` always prints valid JSON on `stdout` (`{}` when passing or on malformed input) and exits `0`, emitting diagnostics on `stderr`.
+3. **Unbypassable loop protection.** `loop-break` sets `allow_bypass_permissions: false` and blocks after 3 identical tool failures even when `permission_mode == "bypassPermissions"`.
+4. **Observe mode.** Set `mode: observe` or `HARRIET_MODE=observe` to downgrade all decisions to `pass` while still recording matched rules in the ledger.
 
-## 1. Architecture & Decision Flow
+## Configuration Layering & Strict Schema
 
-Harriet evaluates lifecycle events from coding agents (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, compaction) outside the language model.
+Harriet uses `#[serde(deny_unknown_fields)]` across all config structs to catch typos immediately, and merges partial overlays in this order:
 
-```mermaid
-flowchart LR
-    Host[Host Event] --> Adapter[Thin Adapter]
-    Adapter --> Runtime[Canonical HostRuntime]
-    Config[YAML/JSON Config & Presets] --> Runtime
-    Runtime --> Facts[Git + Ledger Facts + TTL Cache]
-    Facts --> Triage[Locale-aware Triage]
-    Triage --> Policy[Rule Evaluation + Bypass Gate]
-    Policy --> Bounds[Session Dedupe & UTF-8 Budgets]
-    Bounds --> Ledger[XDG JSONL Ledger]
-    Bounds --> Adapter
-    Adapter --> Host
-```
+1. Built-in defaults (`safety`, `verification` presets)
+2. First existing global config (`HARRIET_CONFIG`, `HARRIET_CONFIG_DIR`, `HARRIET_HOME`, `$XDG_CONFIG_HOME/harriet/`, `~/.config/harriet/`, or legacy `~/.harriet/rules.yaml`)
+3. First existing project config (`.harriet.yaml`, `.harriet.yml`, `.harriet.json`, `rules.yaml`)
+4. `HARRIET_MODE=observe` environment override
 
-| Module | Responsibility |
-|---|---|
-| `src/config/yaml.ts` | Zero-dependency block & flow YAML + native JSON parser; detects `# extends: defaults` anywhere in leading comments. |
-| `src/config/presets.ts` | Composable built-in rule presets (`safety`, `verification`, `spec-driven`, `clarify`, `artifacts`). |
-| `src/config/paths.ts` | XDG-aware global config, state ledger, and user-scoped ephemeral cache resolution with `HARRIET_*` overrides. |
-| `src/config/schema.ts`, `src/config/rules.ts` | Declarative schema parsing, strict key/regex/type validation, and preset → global → project layering. |
-| `src/core/facts.ts`, `src/core/facts-cache.ts` | Configurable path/glob Git inspection, ledger counters, and TTL + ledger-size validated facts caching. |
-| `src/core/triage.ts` | Deterministic prompt classification (`PASS`, `NUDGE`, `REQUIRE`, `GATE`) with opt-in `locales`. |
-| `src/core/policy.ts`, `src/core/lint.ts` | Condition matching, per-rule `allow_bypass_permissions`, deduplication, priority selection, and strict linting. |
-| `src/core/test-commands.ts` | Extensible test-suite command recognition shared across runtime and adapters. |
-| `src/core/ledger.ts` | Date-sharded append-only JSONL ledger, open-state compaction summaries, and daily statistics. |
-| `src/runtime/host-runtime.ts` | Unified stateful execution pipeline shared by host adapters. |
-| `src/adapters/*` | Host-specific event/response translation for Claude Code, Codex CLI, Antigravity, OpenCode, and Pi. |
-| `src/cli/harriet.ts` | CLI entry point (`init`, `on`, `eval`, `doctor`, `rules`, `lint`, `log`, `status`, `stats`). |
+- Omitted fields in a project config inherit values from the global config/defaults.
+- Explicitly setting `extends: []` clears the default presets.
+- User configuration in `~/.harriet/rules.yaml` is never overwritten by `harriet init`.
 
----
+## Rules, Actions & Budgets
 
-## 2. Configuration Schema & Presets
+### Conditions (`when`)
+- `event`, `tool`, `arg_match` (regex), `path_glob` (full `**` glob matcher for `Edit`/`Write` file paths)
+- Stateful & Git facts: `same_failure_gte`, `edits_since_test_gte`, `completion_claim`, `verification_missing`, `source_touched`, `substantive`, `tests_untouched`, `specs_present`, `specs_untouched`, `changelog_untouched`
+- Prompt triage: `intent`, `prompt_tokens_lte`, `prompt_has_deictic`
 
-### Config discovery & precedence
+### Actions (`then`)
+- `gate_deny`: Blocks tool execution (`Band::Block`).
+- `gate_rewrite`: Rewrites tool arguments using `rewrite_pattern` + `rewrite_replace` (emitted as `updatedInput: { command }` on Claude Code/Codex/Antigravity and `rewrittenArgs` in `harriet eval`).
+- `stop_veto`: Blocks premature completion claims, capped by `limits.maxContinuations`.
+- `inject_nudge` / `inject_context` / `require_clarify`: Injects guidance capped by `limits.nudgeBudgetBytes` with per-session deduplication.
+- `log_only`: Records the match without intervening.
 
-1. **Presets:** Specified via `extends` (default: `["safety", "verification"]`).
-2. **Global config** (first match wins):
-   - `$HARRIET_CONFIG`
-   - `$HARRIET_CONFIG_DIR/{config.yaml,config.yml,config.json,rules.yaml}` or `$HARRIET_HOME/...`
-   - `$XDG_CONFIG_HOME/harriet/{config.yaml,config.yml,config.json,rules.yaml}`
-   - `~/.config/harriet/{config.yaml,config.yml,config.json,rules.yaml}`
-   - Legacy `~/.harriet/rules.yaml`
-3. **Project config** (first match in active `cwd` wins):
-   - `.harriet.yaml` → `.harriet.yml` → `.harriet.json` → `rules.yaml`
+### Facts Caching & Session Continuity
+- Git diff/status facts (`git diff --numstat`) are cached per working directory with a configurable TTL (`limits.factsCacheTtlMs`, default `3000` ms) and automatically invalidated when `.git/index` or `.git/HEAD` changes.
+- `SessionStart` and `PostCompact` hooks automatically restore an open-state summary (edits, failures, last test, active nudges) within `limits.openStateMaxChars`.
 
-### Declarative YAML / JSON format
+## Testing & Diagnostics
 
-Both block YAML and flow YAML (as well as JSON) are supported natively:
+- **Declarative rule tests**: Create `.harriet-tests.yaml` and run `harriet test [file]` to assert `band`, `decision`, `matched_rule`, and `rewritten_args` for each scenario.
+- **Explainability**: Run `harriet explain <rule-id> ...` or `harriet eval --explain ...` to inspect every condition of a rule against derived turn facts.
+- **Linting**: Run `harriet lint` to validate `arg_match` and `rewrite_pattern` regexes and catch duplicate rule IDs.
 
-```yaml
-version: 1
-mode: enforce                 # enforce | observe
-extends:
-  - preset:safety
-  - preset:verification
+## Host Integrations
 
-paths:
-  source: ["src/**", "packages/**/src/**"]
-  tests: ["test/**", "tests/**", "**/*.test.*", "**/*.spec.*"]
-  specs: ["docs/specs/**"]
-  changelog: ["CHANGELOG.md"]
+- **Claude Code / Codex / Antigravity**: Install hooks safely with `harriet install --host <host> [--target <path>]` (and remove with `harriet uninstall --host <host>`). Unrelated user hooks in the target JSON file are preserved.
+- **OpenCode / Pi**: Thin TypeScript shim calling `harriet on --host opencode|pi <event>` (see `docs/examples/opencode-plugin.ts`, `docs/examples/pi-extension.ts`).
+- **Lens**: Calls `harriet eval` for canonical JSON (`decision`, `band`, `actions`).
 
-detection:
-  locales: ["en"]             # opt-in ["en", "it"] for Italian prompt/completion heuristics
-  substantiveDiffLines: 20
-  testCommands:
-    - "(?:^|[\\s;&|])(?:npm|pnpm|yarn|bun)\\s+(?:run\\s+)?test"
+## Ledger & Retention
 
-limits:
-  clarifyDeicticTokens: 8
-  sameFailureLimit: 3
-  maxContinuations: 1
-  nudgeBudgetBytes: 500
-  openStateMaxChars: 2500
-  gitTimeoutMs: 1000
-  factsCacheTtlMs: 3000
-
-rules:
-  - id: tests-sync
-    enabled: false            # disable a preset rule
-  - id: deny-force-push
-    allowBypassPermissions: false
-```
-
-### Restoring & patching preset rules
-
-- A project rule `{ id: "tests-sync", enabled: true }` automatically restores that rule from the preset catalog even if disabled globally, without repeating `when`/`then`.
-- A partial override `{ id: "deny-force-push", allowBypassPermissions: false }` updates only that property on the active rule.
-- Legacy top-level rule arrays (`- id: ...`) continue to work: `# extends: defaults` is recognized on **any leading comment line**, even after file header comments.
-
----
-
-## 3. Storage, Caching & Observe Mode
-
-- **Ledger:** `$HARRIET_STATE_DIR` → `$HARRIET_HOME/ledger` → `$XDG_STATE_HOME/harriet/ledger` → `~/.local/state/harriet/ledger/YYYY-MM-DD.jsonl` (UTC date).
-- **Facts cache:** `$HARRIET_CACHE_DIR` → `$XDG_CACHE_HOME/harriet` → `<tmpdir>/harriet-<uid>/facts.json`.
-  - Cache entries include `version`, `cachedAt`, and `ledgerSize`.
-  - Reads automatically expire after `limits.factsCacheTtlMs` (default `3000ms`) or whenever the ledger byte size changes.
-  - `post_tool` / `post_bash` / `post_edit` events explicitly invalidate the session cache.
-- **Observe-only mode:** Set `mode: observe` in config or `HARRIET_MODE=observe` in the environment. Harriet evaluates and logs all candidate actions to the ledger while suppressing enforcement at the host boundary.
-
----
-
-## 4. Host Integrations
-
-### Claude Code
-Configure `.claude/settings.json` using [`docs/examples/claude-code-hooks.json`](examples/claude-code-hooks.json) (or run `harriet init --host claude-code`). Tool inputs normalize `file_path` → `path` and `cmd` → `command`.
-
-### Codex CLI
-Merge [`docs/examples/codex-hooks.json`](examples/codex-hooks.json) into `~/.codex/hooks.json`. Multiple allowed prompt nudges merge into a single `additionalContext` payload instead of dropping later nudges. `Stop` serializes context/vetoes via `{ decision: "block", reason }`, and post-compaction state is restored via `SessionStart(source=compact)`.
-
-### Antigravity
-Wire [`docs/examples/antigravity-hooks.json`](examples/antigravity-hooks.json) using `harriet on --host antigravity <Event>`. Runs in a single Node process, maps `run_command`/`view_file`/`write_to_file`/`replace_file_content` tools, and reads `PLANNER_RESPONSE` from `transcriptPath` on `Stop` when needed.
-
-### OpenCode & Pi
-Use the batteries-included `createOpenCodePlugin` (`harriet/adapters/opencode`) or `createPiExtension` (`harriet/adapters/pi`) backed by `HostRuntime` for automatic ledger tracking, loop breaking, and cache invalidation. The lower-level `createHarriet` and `registerPiExtension` factories remain supported for custom embedding.
-
----
-
-## 5. CLI Reference & Troubleshooting
-
-- `harriet init [--host ...] [--presets ...] [--format yaml|json] [--dir ...] [--force]`
-- `harriet eval [--tool ... --cmd ... | --path ... | --arg <json> | --prompt ...] [--event prompt|stop] [--cwd ...] [--json]`
-- `harriet doctor [--cwd ...] [--json]`
-- `harriet rules [--cwd ...] [--json]`
-- `harriet lint [path] [--cwd ...]`
-- `harriet log [--limit N] [--session ID] [--json]` / `harriet status`
-- `harriet stats [--json]`
-
-**Troubleshooting:**
-1. Run `harriet doctor` to confirm resolved config files, active presets, locales, and zero lint errors.
-2. Test rules directly with `harriet eval --tool Bash --cmd "..."` or `harriet eval --prompt "..."`.
-3. Inspect `harriet log` or `harriet stats` to verify host events are reaching Harriet and not running in `observe` mode.
-4. Check if `harriet on` emitted any diagnostic warnings to `stderr` (Harriet fails open on stdout `{}` to avoid crashing hosts, while surfacing invalid config/JSON diagnostics on `stderr`).
-
----
-
-## 6. Development & Specifications
-
-```bash
-npm ci
-npm run typecheck
-npm test
-npm run test:coverage
-make build
-npm pack --dry-run
-```
-
-See [`docs/specs/SPEC-INDEX.md`](specs/SPEC-INDEX.md) for all feature contracts (`SPEC-013`…`SPEC-019`) and [`CONTRIBUTING.md`](../CONTRIBUTING.md) for contributor guidelines.
-
----
-
-## 7. Semantic Versioning & Releases
-
-Harriet uses stable `MAJOR.MINOR.PATCH` SemVer (`SPEC-018`), with `package.json` as the authoritative manifest and `package-lock.json` kept in lockstep. Annotated release tags use `vX.Y.Z`.
-
-### Conventional Commits & release level mapping
-- `feat` → `minor`
-- `fix`, `perf`, `revert` → `patch`
-- `<type>!:` or a `BREAKING CHANGE:` footer → `major`
-- `docs`, `style`, `refactor`, `test`, `build`, `ci`, `chore` → no release bump
-
-### Tooling & CI / Release workflows
-
-| Script / Workflow | Purpose |
-|---|---|
-| `scripts/check-version.mjs` (`npm run version:check`) | Verifies `package.json` / `package-lock.json` parity and optionally asserts an exact `vX.Y.Z` tag match. |
-| `scripts/check-commits.mjs` (`npm run commits:check`) | Strictly validates Conventional Commit formatting (`--message`, `--env`, `--range`, or `HEAD`), enforced in `.github/workflows/ci.yml` on PR titles and pushed commits. |
-| `scripts/release.mjs` (`release:bootstrap` / `release:dry-run` / `release:apply`) | Previews or applies SemVer bumps from Conventional Commits since the latest `v*` tag, updates `package.json`, `package-lock.json`, and `CHANGELOG.md`, commits `chore(release): vX.Y.Z`, and creates an annotated local tag. |
-| `scripts/release-notes.mjs` (`npm run release:notes`) | Extracts the `## [X.Y.Z]` section from `CHANGELOG.md` (with bootstrap fallback to `## [Unreleased]` when no releases exist yet). |
-| `.github/workflows/release.yml` | Supports `workflow_dispatch` on `main` (default `auto` bootstraps without a valid baseline tag, then applies the next Conventional-Commit SemVer bump) and direct `vX.Y.Z` tag pushes. Runs audit/typecheck/coverage/build/release tests, pushes the prepared release commit/tag, packs the tarball + `.sha256` checksum, and creates or updates the GitHub Release via `gh`. npm registry publishing remains manual. |
+- Events are appended as JSONL rows under `HARRIET_STATE_DIR` (default `~/.harriet/ledger/`).
+- Inspect and filter with `harriet log [n] [--session <id>] [--host <host>] [--band <band>] [--json]`.
+- Prune old entries with `harriet log --prune <days>`.
+- View session state and aggregates with `harriet status --session <id>` and `harriet stats`.
