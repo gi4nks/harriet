@@ -6,6 +6,30 @@ All notable changes to Harriet are documented here. This project follows
 
 ## [Unreleased]
 
+## [1.0.0] (2026-12-02)
+
+* b2304e6 feat!: rewrite Harriet in pure Rust with hook installer, gate_rewrite, rule testing, explain, and ledger retention
+* 8425d7b fix(release): default workflow to automatic baseline detection
+* ef33058 feat(release): add workflow-driven semantic releases
+* 47a063f feat: ship cross-host guardrails and lifecycle adapters
+* 263c94c fix(core): reset failure streak on success, skip redundant git calls, and scope spec rules
+* 63b327e fix(ci): skip unsupported Gitea artifact upload
+* 060d427 ci: add Gitea quality workflow
+* ac02551 feat(release): add semantic versioning workflow
+* d0437a8 docs: consolidate Harriet handbook and specs
+* 436d3f5 feat: make policy rules configurable and inspectable
+* f33bfe1 chore: publish complete sanitized Harriet history
+* 0310321 docs: remove redundant Harriet documents
+* 12b1170 docs: record Harriet repository publication
+* 5c80b7f docs: add Gitea repository URL
+* 9e1f835 feat: establish Harriet repository baseline
+* ae529e0 feat: prepare Harriet standalone repository
+* 535c9c2 docs: baseline specs SPEC-001..012 for harness (spec-driven, path:line evidence)
+* c92525c fix: goal+progress context projection and redundant goal_spec no-op detection
+* b9b7f2d feat: policy gate, onTurn progress callback and consumable package
+* b03250e feat: harden harness core — structured escalation, real budgets, constraints, oMLX adapter
+
+
 ## [0.2.0] (2026-12-02)
 
 ### Added

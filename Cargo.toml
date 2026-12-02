@@ -1,6 +1,6 @@
 [package]
 name = "harriet"
-version = "0.2.0"
+version = "1.0.0"
 edition = "2021"
 description = "Deterministic execution policy guardrails and stateful verification hooks for coding agents"
 
