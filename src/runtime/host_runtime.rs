@@ -4,7 +4,9 @@ use crate::core::facts::{collect_facts, invalidate_facts_cache};
 use crate::core::ledger::{
     append_row, compile_open_state, ledger_file_path, now_iso_utc, read_all_rows, LedgerRecord,
 };
-use crate::core::policy::{evaluate_rules, MatchedAction, PolicyDecision, RuleAction};
+use crate::core::policy::{
+    evaluate_rules, nudge_facts_signature, MatchedAction, PolicyDecision, RuleAction,
+};
 use crate::core::test_commands::is_test_command;
 use crate::core::triage::Band;
 use sha2::{Digest, Sha256};
@@ -191,7 +193,14 @@ pub fn process_event(
                     action: action_str.into(),
                     bytes_injected: bytes,
                     outcome: Some(band_str.into()),
-                    signature: None,
+                    signature: if matches!(
+                        act.action,
+                        RuleAction::InjectNudge | RuleAction::InjectContext
+                    ) {
+                        Some(nudge_facts_signature(&facts))
+                    } else {
+                        None
+                    },
                     tool: ev.tool.clone(),
                 },
             );

@@ -131,6 +131,8 @@ pub fn preset_rules(name: &str) -> Result<Vec<Rule>, String> {
                 RuleThen {
                     action: RuleAction::InjectNudge,
                     text: Some("Source edits are pending verification. Run the relevant tests before continuing.".into()),
+                    // Per-fact dedup: re-fires when the fact bucket changes (new edits).
+                    dedupe_scope: Some("facts".into()),
                     ..Default::default()
                 },
                 None,
@@ -160,6 +162,8 @@ pub fn preset_rules(name: &str) -> Result<Vec<Rule>, String> {
                 RuleThen {
                     action: RuleAction::InjectNudge,
                     text: Some("This source change has no matching test change. Add or update a focused regression test before continuing.".into()),
+                    // Per-fact dedup: re-fires when the fact bucket changes (e.g. new edits).
+                    dedupe_scope: Some("facts".into()),
                     ..Default::default()
                 },
                 None,

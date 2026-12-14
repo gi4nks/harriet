@@ -183,15 +183,47 @@ fn rule_matches(rule: &Rule, facts: &TurnFacts) -> bool {
     true
 }
 
-fn already_nudged_in_session(rule: &Rule, facts: &TurnFacts, ledger: &[LedgerRecord]) -> bool {
-    if rule.then.dedupe_scope.as_deref() == Some("none") {
-        return false;
+/// Per-fact dedup key for nudge/context actions: rule_id + band are implicit
+/// (filtered on the ledger row); this covers the *fact signature* that made the
+/// rule fire (bucketed `edits_since_test`, failure streak, triage flags).
+/// A new nudge is allowed whenever the signature changes (e.g. new edits push
+/// `edits_since_test` into the next bucket), while repeats within the same
+/// bucket stay deduplicated.
+pub fn nudge_facts_signature(facts: &TurnFacts) -> String {
+    format!(
+        "ets={};sfc={};vcm={};ct={};st={};tu={};su={};cu={}",
+        facts.edits_since_test,
+        facts.same_failure_count,
+        facts.verification_missing,
+        facts.completion_claim,
+        facts.source_touched,
+        facts.tests_untouched,
+        facts.specs_untouched,
+        facts.changelog_untouched
+    )
+}
+
+fn already_nudged_for_facts(rule: &Rule, facts: &TurnFacts, ledger: &[LedgerRecord]) -> bool {
+    match rule.then.dedupe_scope.as_deref() {
+        Some("none") => false,
+        // Legacy session-wide dedup (opt-in via `dedupe_scope: session`).
+        Some("session") => ledger.iter().any(|r| {
+            r.session == facts.session
+                && r.rule_id.as_deref() == Some(rule.id.as_str())
+                && r.band == "nudge"
+        }),
+        // Default: per-fact dedup keyed by signature. Records without a
+        // signature (pre-fix ledgers) never suppress a new nudge.
+        _ => {
+            let sig = nudge_facts_signature(facts);
+            ledger.iter().any(|r| {
+                r.session == facts.session
+                    && r.rule_id.as_deref() == Some(rule.id.as_str())
+                    && r.band == "nudge"
+                    && r.signature.as_deref() == Some(sig.as_str())
+            })
+        }
     }
-    ledger.iter().any(|r| {
-        r.session == facts.session
-            && r.rule_id.as_deref() == Some(rule.id.as_str())
-            && r.band == "nudge"
-    })
 }
 
 pub fn evaluate_rules(
@@ -226,7 +258,7 @@ pub fn evaluate_rules(
         if matches!(
             rule.then.action,
             RuleAction::InjectNudge | RuleAction::InjectContext
-        ) && already_nudged_in_session(rule, facts, ledger)
+        ) && already_nudged_for_facts(rule, facts, ledger)
         {
             continue;
         }
@@ -527,5 +559,79 @@ mod tests {
         );
         assert_eq!(dn.band, Band::Nudge);
         assert!(dn.actions[0].message.len() <= 20);
+    }
+
+    #[test]
+    fn nudge_dedup_is_per_facts_not_once_per_session() {
+        let rules = preset_rules("verification").unwrap();
+        let limits = HarrietLimitsConfig::default();
+
+        let make_facts = |ets: usize| TurnFacts {
+            event: "PreToolUse".into(),
+            session: "s-dedup".into(),
+            edits_since_test: ets,
+            ..Default::default()
+        };
+
+        // First nudge at edits_since_test=1 fires.
+        let f1 = make_facts(1);
+        let d1 = evaluate_rules(&rules, &f1, &[], HarrietMode::Enforce, false, &limits);
+        assert_eq!(d1.band, Band::Nudge);
+
+        // Same fact bucket (ets=1) stays deduplicated.
+        let prior_same = vec![LedgerRecord {
+            ts: "1".into(),
+            host: "codex".into(),
+            session: "s-dedup".into(),
+            event: "PreToolUse".into(),
+            rule_id: Some("test-after-edits".into()),
+            band: "nudge".into(),
+            action: "inject_nudge".into(),
+            bytes_injected: 10,
+            outcome: Some("nudge".into()),
+            signature: Some(nudge_facts_signature(&f1)),
+            tool: None,
+        }];
+        let d2 = evaluate_rules(
+            &rules,
+            &f1,
+            &prior_same,
+            HarrietMode::Enforce,
+            false,
+            &limits,
+        );
+        assert_eq!(d2.band, Band::Pass);
+
+        // New edits (ets=2) change the fact signature -> nudge re-fires.
+        let f2 = make_facts(2);
+        let d3 = evaluate_rules(
+            &rules,
+            &f2,
+            &prior_same,
+            HarrietMode::Enforce,
+            false,
+            &limits,
+        );
+        assert_eq!(d3.band, Band::Nudge);
+        assert!(d3.actions.iter().any(|a| a.rule_id == "test-after-edits"));
+
+        // Legacy records without a signature never suppress a nudge.
+        let mut legacy = prior_same.clone();
+        legacy[0].signature = None;
+        let d4 = evaluate_rules(&rules, &f1, &legacy, HarrietMode::Enforce, false, &limits);
+        assert_eq!(d4.band, Band::Nudge);
+
+        // dedupe_scope: session still dedupes across fact changes.
+        let mut session_rules = preset_rules("verification").unwrap();
+        session_rules[1].then.dedupe_scope = Some("session".into());
+        let d5 = evaluate_rules(
+            &session_rules,
+            &f2,
+            &prior_same,
+            HarrietMode::Enforce,
+            false,
+            &limits,
+        );
+        assert!(!d5.actions.iter().any(|a| a.rule_id == "test-after-edits"));
     }
 }
