@@ -125,7 +125,13 @@ pub fn git_touched_files(cwd: &Path) -> Vec<String> {
 
 pub fn git_diff_lines(cwd: &Path) -> usize {
     let out = Command::new("git")
-        .args(["-C", &cwd.display().to_string(), "diff", "--numstat", "HEAD"])
+        .args([
+            "-C",
+            &cwd.display().to_string(),
+            "diff",
+            "--numstat",
+            "HEAD",
+        ])
         .output();
     let Ok(o) = out else {
         return 0;
