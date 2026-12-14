@@ -1,0 +1,25 @@
+project = "harriet"
+profile = "local-fast"
+pinned_skills = []
+
+[verify]
+
+[git]
+remote = "origin"
+branch = "main"
+auto_branch = true
+branch_prefix = "flow/"
+auto_commit_step = true
+merge_strategy = "no-ff"
+
+[deploy]
+
+[complete]
+steps = [
+    "verify",
+    "commit",
+    "merge",
+    "push",
+    "deploy",
+    "health",
+]

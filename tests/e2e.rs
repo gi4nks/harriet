@@ -333,6 +333,96 @@ fn e2e_init_json_format_and_force_overwrite() {
 }
 
 #[test]
+fn e2e_nudge_dedup_per_facts_rerfires_after_new_edits() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+
+    assert!(run_harriet(
+        home.path(),
+        repo.path(),
+        &["init", "--host", "claude-code", "--presets", "verification"],
+        None
+    )
+    .status
+    .success());
+
+    let pre = |tool: &str, path: &str| {
+        format!(
+            r#"{{"session_id":"dd-1","tool_name":"{tool}","tool_input":{{"file_path":"{path}"}}}}"#
+        )
+    };
+
+    // First edit: no pending edits yet -> pass
+    let r1 = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "opencode", "PreToolUse"],
+        Some(&pre("Edit", "src/a.rs")),
+    );
+    assert_eq!(stdout_str(&r1).trim(), "{}");
+
+    // Second edit: edits_since_test=1 -> test-after-edits nudges
+    let r2 = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "opencode", "PreToolUse"],
+        Some(&pre("Edit", "src/b.rs")),
+    );
+    let v2: Value = serde_json::from_str(&stdout_str(&r2)).unwrap();
+    assert_eq!(v2["band"], "nudge");
+    assert_eq!(v2["actions"][0]["ruleId"], "test-after-edits");
+
+    // Non-edit event: ets bumped by the previous edit's ledger row -> new bucket, nudge re-fires
+    let ls = r#"{"session_id":"dd-1","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
+    let r3 = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "opencode", "PreToolUse"],
+        Some(ls),
+    );
+    let v3: Value = serde_json::from_str(&stdout_str(&r3)).unwrap();
+    assert_eq!(v3["band"], "nudge");
+
+    // Same fact bucket again (no new edits) -> stays deduplicated
+    let r4 = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "opencode", "PreToolUse"],
+        Some(ls),
+    );
+    assert_eq!(stdout_str(&r4).trim(), "{}");
+
+    // New edit (ets bumps again) -> nudge re-fires on the following event
+    let r5 = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "opencode", "PreToolUse"],
+        Some(&pre("Edit", "src/c.rs")),
+    );
+    // The edit itself evaluates against the same bucket (its row lands after eval),
+    // so it stays deduped; the next non-edit event sees ets bumped and nudges again.
+    assert_eq!(stdout_str(&r5).trim(), "{}");
+    let r6 = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "opencode", "PreToolUse"],
+        Some(ls),
+    );
+    let v6: Value = serde_json::from_str(&stdout_str(&r6)).unwrap();
+    assert_eq!(v6["band"], "nudge");
+    assert_eq!(v6["actions"][0]["ruleId"], "test-after-edits");
+
+    // A passing test command resets edits_since_test -> no nudge until new edits
+    let reset = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "opencode", "PreToolUse"],
+        Some(r#"{"session_id":"dd-1","tool_name":"Bash","tool_input":{"command":"cargo test"}}"#),
+    );
+    assert_eq!(stdout_str(&reset).trim(), "{}");
+}
+
+#[test]
 fn e2e_strict_schema_rejects_typos_and_post_compact_restores_open_state() {
     let home = tempdir().unwrap();
     let repo = tempdir().unwrap();

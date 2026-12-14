@@ -9,7 +9,7 @@ paths:
   source:
     - "src/**"
   tests:
-    - "src/**/*.test.ts"
+    - "tests/**"
   specs:
     - "docs/specs/**"
   changelog:
@@ -25,7 +25,3 @@ limits:
   maxContinuations: 1
   nudgeBudgetBytes: 500
   factsCacheTtlMs: 3000
-
-rules:
-  - id: deny-force-push
-    allowBypassPermissions: false
