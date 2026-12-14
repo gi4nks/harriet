@@ -283,7 +283,13 @@ pub fn evaluate_rules(
                 if nudge_bytes_used > 0 {
                     continue;
                 }
-                msg = msg.chars().take(remaining).collect();
+                // Truncate on a UTF-8 char boundary: walk back from `remaining`
+                // until we hit a valid boundary, then slice bytewise.
+                let mut boundary = remaining.min(msg.len());
+                while boundary > 0 && !msg.is_char_boundary(boundary) {
+                    boundary -= 1;
+                }
+                msg = msg[..boundary].to_string();
             }
             nudge_bytes_used += msg.len();
         }
@@ -633,5 +639,51 @@ mod tests {
             &limits,
         );
         assert!(!d5.actions.iter().any(|a| a.rule_id == "test-after-edits"));
+    }
+
+    #[test]
+    fn nudge_budget_truncates_on_utf8_boundary() {
+        let rules = vec![Rule {
+            id: "utf8-budget".into(),
+            enabled: true,
+            allow_bypass_permissions: None,
+            when: RuleWhen {
+                event: Some("PreToolUse".into()),
+                ..Default::default()
+            },
+            then: RuleThen {
+                action: RuleAction::InjectNudge,
+                text: Some("café — ñ".into()),
+                ..Default::default()
+            },
+        }];
+
+        // "café — ñ" bytes: c(0) a(1) f(2) é(3..5) ' '(5) —(6..9) ' '(9) ñ(10..12) = 12 bytes.
+        // Budget 4 falls mid-'é' (bytes 3..5): not a char boundary.
+        let msg = "café — ñ".to_string();
+        let budget = 4usize;
+
+        // Exercise the real truncation path via evaluate_rules.
+        let facts = TurnFacts {
+            event: "PreToolUse".into(),
+            session: "s-utf8".into(),
+            ..Default::default()
+        };
+        let limits = HarrietLimitsConfig {
+            max_continuations: 1,
+            nudge_budget_bytes: budget,
+            ..Default::default()
+        };
+        let dec = evaluate_rules(&rules, &facts, &[], HarrietMode::Enforce, false, &limits);
+        let out = &dec.actions[0].message;
+
+        // Truncated message must be valid UTF-8 and within budget.
+        assert!(std::str::from_utf8(out.as_bytes()).is_ok());
+        assert!(out.len() <= budget, "len {} > budget {}", out.len(), budget);
+        // Sanity: full message is longer than budget and non-ASCII.
+        assert!(msg.len() > budget);
+        assert_ne!(out, "café — ñ");
+        // Byte 4 is mid-'é'; walking back lands on boundary 3 -> "caf".
+        assert_eq!(out, "caf");
     }
 }
