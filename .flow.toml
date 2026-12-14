@@ -3,6 +3,8 @@ profile = "local-fast"
 pinned_skills = []
 
 [verify]
+gate = "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test"
+
 
 [git]
 remote = "origin"
