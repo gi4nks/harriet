@@ -79,6 +79,37 @@ pub fn invalidate_facts_cache(cache_dir: &Path, cwd: &Path) {
     let _ = fs::remove_file(path);
 }
 
+/// Parse `git status --porcelain` output into touched file paths.
+/// For rename/copy entries (`R  old -> new`, `C  old -> new`) only the new
+/// path is extracted. Quoted paths are unquoted.
+fn parse_porcelain_touched(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            if line.len() <= 3 {
+                return None;
+            }
+            let raw = line[3..].trim();
+            if raw.is_empty() {
+                return None;
+            }
+            let path = match raw.find(" -> ") {
+                Some(idx) => raw[idx + 4..].trim(),
+                None => raw,
+            };
+            let path = path
+                .strip_prefix('"')
+                .and_then(|p| p.strip_suffix('"'))
+                .unwrap_or(path);
+            if path.is_empty() {
+                None
+            } else {
+                Some(path.to_string())
+            }
+        })
+        .collect()
+}
+
 pub fn git_touched_files(cwd: &Path) -> Vec<String> {
     let out = Command::new("git")
         .args(["-C", &cwd.display().to_string(), "status", "--porcelain"])
@@ -89,21 +120,18 @@ pub fn git_touched_files(cwd: &Path) -> Vec<String> {
     if !o.status.success() {
         return Vec::new();
     }
-    String::from_utf8_lossy(&o.stdout)
-        .lines()
-        .filter_map(|line| {
-            if line.len() > 3 {
-                Some(line[3..].trim().to_string())
-            } else {
-                None
-            }
-        })
-        .collect()
+    parse_porcelain_touched(&String::from_utf8_lossy(&o.stdout))
 }
 
 pub fn git_diff_lines(cwd: &Path) -> usize {
     let out = Command::new("git")
-        .args(["-C", &cwd.display().to_string(), "diff", "--numstat"])
+        .args([
+            "-C",
+            &cwd.display().to_string(),
+            "diff",
+            "--numstat",
+            "HEAD",
+        ])
         .output();
     let Ok(o) = out else {
         return 0;
@@ -284,6 +312,24 @@ mod tests {
             "packages/**/src/**",
             "packages/web/test/app.ts"
         ));
+    }
+
+    #[test]
+    fn parses_renames_extracting_only_new_path() {
+        let porcelain = "M  src/keep.rs\nR  src/old_name.rs -> src/new_name.rs\nAM src/added.rs\n?? untracked.txt\nR  \"spaced old.rs\" -> \"spaced new.rs\"\n";
+        let files = parse_porcelain_touched(porcelain);
+        assert_eq!(
+            files,
+            vec![
+                "src/keep.rs",
+                "src/new_name.rs",
+                "src/added.rs",
+                "untracked.txt",
+                "spaced new.rs"
+            ]
+        );
+        assert!(!files.iter().any(|f| f.contains("old_name")));
+        assert!(!files.iter().any(|f| f.contains("->")));
     }
 
     #[test]
