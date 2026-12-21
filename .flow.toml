@@ -1,10 +1,10 @@
 project = "harriet"
+workflow = "hybrid"
 profile = "local-fast"
 pinned_skills = []
 
 [verify]
-gate = "cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test"
-
+gate = "make check"
 
 [git]
 remote = "origin"
@@ -12,16 +12,29 @@ branch = "main"
 auto_branch = true
 branch_prefix = "flow/"
 auto_commit_step = true
+step_no_verify = true
 merge_strategy = "no-ff"
 
 [deploy]
+cmd = "make install"
 
 [complete]
 steps = [
     "verify",
+    "archive",
     "commit",
     "merge",
     "push",
     "deploy",
-    "health",
 ]
+
+[context]
+file = "CONTEXT.md"
+adr_dir = "docs/adr"
+max_lines = 100
+max_tokens = 2000
+max_rule_tokens = 400
+
+[context.rules]
+"src/**" = "Rust crate: keep code minimal and pass make check (cargo fmt --check, clippy -D warnings, cargo test). Write docs and ADRs in English."
+"tests/**" = "Prefer targeted cargo test runs during steps; leave full make check to flow complete."
