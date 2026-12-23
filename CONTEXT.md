@@ -40,3 +40,6 @@ Before writing new logic, check for existing helpers:
 5. Always pass `make check` (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`).
 6. Write all documentation, ADRs, and commit messages in English.
 7. Install locally via `make install` (`cargo install --path . --force`).
+
+<!-- Local dev environment only — remove or comment out for repositories outside this environment -->
+- To publish an HTML report to PicoT, write `.tmp-report-<topic>.html` in the repo root and run `picot-upload .tmp-report-<topic>.html <topic>` (verifies SHA-256 and deletes the local file).
