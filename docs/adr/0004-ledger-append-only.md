@@ -10,9 +10,11 @@ Harriet derives facts (session activity, continuation counts, file touch history
 
 ## Decision
 
-1. **Append-only JSONL**: the ledger is a newline-delimited JSON file. Records are only ever appended, never mutated or reordered in place. This gives crash-safety (a torn last line is trivially truncated), simple auditing, and cheap sequential scans.
-2. **Pruning**: `prune_ledger` removes records older than the retention window as an explicit, bounded maintenance operation. Pruning is the only way records leave the file; nothing overwrites or rewrites history implicitly.
-3. **Fact TTL cache**: derived facts carry a TTL and are cached across hook invocations. Facts whose TTL has expired are recomputed from the ledger/git rather than trusted; ledger facts are also honored as a source. Facts are cached as per-cwd `facts-<sha256>.json` files in the cache directory, invalidated by TTL expiry, ledger-length change, and `PostToolUse` events.
+1. **Append-only JSONL, daily-sharded**: the ledger is a directory of newline-delimited JSON files, one per UTC day. `ledger_file_path(base_dir)` maps the current day number (`unix_secs / 86_400`) to `day-<day-number>.jsonl` inside the base directory. Records are only ever appended (`append_row`), never mutated or reordered in place. This gives crash-safety (a torn last line is trivially truncated), simple auditing, cheap sequential scans, and natural time-bounded files.
+2. **Pruning**: `prune_ledger(base_dir, keep_days)` removes whole day files whose day number is older than `today - keep_days` (cutoff computed with saturating subtraction), returning the number of removed files. Pruning is the only way records leave the ledger; nothing overwrites or rewrites history implicitly.
+3. **Aggregation**: `read_all_rows(base_dir)` reads every `*.jsonl` file in the ledger directory in sorted order and concatenates the parsed records, so consumers see a single chronological view across day shards.
+4. **Record fields**: `LedgerRecord` carries `ts`, `host`, `session`, `event`, optional `rule_id`, `band`, `action`, `bytes_injected` (context bytes injected for the event), optional `outcome`, optional `signature` (decision signature for dedup/audit), and optional `tool`.
+5. **Fact TTL cache**: derived Git facts carry a TTL (`limits.factsCacheTtlMs`, default 3000 ms) and are cached across hook invocations as per-cwd `facts-<sha256-prefix>.json` files in the cache directory (`cache_file_path` in `src/core/facts.rs`), storing `ts_ms` and `ledger_len` alongside the facts and invalidated by TTL expiry, ledger-length change, and explicit `invalidate_facts_cache` calls.
 
 ## Consequences
 
