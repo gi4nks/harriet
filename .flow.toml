@@ -38,3 +38,9 @@ max_rule_tokens = 400
 [context.rules]
 "src/**" = "Rust crate: keep code minimal and pass make check (cargo fmt --check, clippy -D warnings, cargo test). Write docs and ADRs in English."
 "tests/**" = "Prefer targeted cargo test runs during steps; leave full make check to flow complete."
+
+# Optional execution & planning guardrails (uncomment to override defaults):
+# max_turns_per_step = 25          # Per-step turn cap (default: 25) to avoid runaway retry loops
+# plan_gate_mode = "warn"          # Plan Gate mode: "warn" (default) or "block" on risky combined refactors
+# [verify]
+# error_profile = "auto"           # Diagnostic extractor: "auto" | "generic" | "cargo" | "ts" | "python" | "java"

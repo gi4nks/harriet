@@ -12,7 +12,7 @@ Harriet derives facts (session activity, continuation counts, file touch history
 
 1. **Append-only JSONL**: the ledger is a newline-delimited JSON file. Records are only ever appended, never mutated or reordered in place. This gives crash-safety (a torn last line is trivially truncated), simple auditing, and cheap sequential scans.
 2. **Pruning**: `prune_ledger` removes records older than the retention window as an explicit, bounded maintenance operation. Pruning is the only way records leave the file; nothing overwrites or rewrites history implicitly.
-3. **Fact TTL cache**: derived facts carry a TTL and are cached across hook invocations. Facts whose TTL has expired are recomputed from the ledger/git rather than trusted; ledger facts are also honored as a source. The cache is ephemeral process state only — the ledger remains the durable source of truth.
+3. **Fact TTL cache**: derived facts carry a TTL and are cached across hook invocations. Facts whose TTL has expired are recomputed from the ledger/git rather than trusted; ledger facts are also honored as a source. Facts are cached as per-cwd `facts-<sha256>.json` files in the cache directory, invalidated by TTL expiry, ledger-length change, and `PostToolUse` events.
 
 ## Consequences
 

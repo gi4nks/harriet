@@ -14,7 +14,7 @@ There is one deliberate exception. The `loop-break` rule signals a runaway agent
 
 1. **Fail open on stdout**: `harriet on` always writes a valid `{}` to stdout and exits `0`, even on internal errors, malformed stdin, or unexpected states.
 2. **Diagnostics on stderr**: errors, warnings, and evaluation traces are surfaced on stderr so they are visible to humans and logs without polluting the machine-readable stdout channel.
-3. **Adapter translation**: each adapter translates the canonical verdict into its host's protocol; `gate_rewrite` additionally emits `updatedInput` for hosts that support it (e.g., Pi). Adapters never convert a fail-open `{}` into a denial.
+3. **Adapter translation**: each adapter translates the canonical verdict into its host's protocol; `gate_rewrite` additionally emits `updatedInput` for hosts that support it (claude-code, codex, and antigravity; opencode/pi receive the canonical JSON verdict). Adapters never convert a fail-open `{}` into a denial.
 4. **`loop-break` is immutable**: when the `loop-break` rule fires, it sets `allow_bypass_permissions: false` and must never be suppressed by a `bypassPermissions` flag or any fail-open path.
 
 ## Consequences

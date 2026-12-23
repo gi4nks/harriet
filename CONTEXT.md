@@ -9,11 +9,11 @@ Principle: **the model may propose; Harriet decides.** Policy evaluation, fact d
 
 - `src/config/` — config layering: `paths.rs` (XDG + `~/.harriet/rules.yaml`), `presets.rs` (`safety`, `verification`, `spec-driven`, `clarify`, `artifacts`), `schema.rs` (strict `deny_unknown_fields` YAML/JSON, `PartialHarrietConfig`, explicit `extends: []`, `HARRIET_MODE`).
 - `src/core/` — engine internals:
-  - `facts.rs` — Git `--numstat` facts, `**` glob matcher, TTL facts cache, ledger facts.
+  - `facts.rs` — Git `--porcelain` touched files and `--numstat` diff-line facts, `**` glob matcher, TTL facts cache, ledger facts.
   - `policy.rs` — rule evaluation (`path_glob`, `gate_rewrite`, `max_continuations`, `nudge_budget_bytes`, `explain_rule`).
   - `triage.rs`, `test_commands.rs`, `ledger.rs` (append-only JSONL + `prune_ledger`), `lint.rs`, `rule_test.rs` (declarative `.harriet-tests.yaml` runner).
 - `src/runtime/` — `host_runtime.rs`: canonical stateful event pipeline; `SessionStart`/`PostCompact` open-state restoration.
-- `src/adapters/` — stdin/stdout protocol translators for `codex`, `claude-code`, `antigravity`, `opencode`, `pi` (incl. `updatedInput` for `gate_rewrite`), and canonical `eval` JSON for `lens`.
+- `src/adapters/` — stdin/stdout protocol translators for `codex`, `claude-code`, `antigravity`, `opencode`, and `pi` (incl. `updatedInput` for `gate_rewrite`); canonical JSON serves `harriet eval`.
 - `src/installer.rs` — safe, idempotent hook installer/uninstaller preserving unrelated user hooks.
 - `src/main.rs` — CLI entry: `init`, `install`, `uninstall`, `on`, `eval`, `explain`, `test`, `doctor`, `rules`, `lint`, `log`, `status`, `stats`, `version`.
 - `tests/` — unit + E2E tests (`tests/e2e.rs`, run via `cargo test`).
@@ -40,3 +40,16 @@ Before writing new logic, check for existing helpers:
 5. Always pass `make check` (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`).
 6. Write all documentation, ADRs, and commit messages in English.
 7. Install locally via `make install` (`cargo install --path . --force`).
+
+<!-- Local dev environment only — remove or comment out for repositories outside this environment -->
+- To publish an HTML report to PicoT, write `.tmp-report-<topic>.html` in the repo root and run `picot-upload .tmp-report-<topic>.html <topic>` (verifies SHA-256 and deletes the local file).
+
+## ADR Index
+
+- **ADR-0001** — Deterministic Policy Core: zero LLM/network in eval, triage, and facts.
+- **ADR-0002** — Strict Config Layering: `deny_unknown_fields`, explicit `extends: []`, `HARRIET_MODE` presets.
+- **ADR-0003** — Fail-Open Hook Protocol: stdout `{}` exit 0, diagnostics on stderr; `loop-break` never bypassable.
+- **ADR-0004** — Append-Only JSONL Ledger with Pruning and Fact TTL Cache.
+- **ADR-0005** — Safe Installer: idempotent, preserves unrelated user hooks.
+- **ADR-0006** — Host-Agnostic Core with Canonical Event Pipeline and Adapter Translation.
+- **ADR-0007** — Declarative Rule Testing via `.harriet-tests.yaml`.
