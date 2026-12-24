@@ -56,3 +56,4 @@ Before writing new logic, check for existing helpers:
 - **ADR-0007** — Declarative Rule Testing via `.harriet-tests.yaml`.
 - **ADR-0008** — Deterministic Prompt Triage and Graduated Response Bands (`Pass`/`Nudge`/`Block`).
 - **ADR-0009** — Bounded, Deduplicated Nudges (per-fact signature dedup, budgeted bytes, continuation cap).
+- **ADR-0010** — Fail-Closed Config Resolution with Fail-Open Hook Output (unknown presets error in CLI, `{}` on stderr-diagnosed hook stdout).
