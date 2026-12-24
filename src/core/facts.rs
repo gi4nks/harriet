@@ -6,9 +6,66 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const DEFAULT_GIT_TIMEOUT_MS: u64 = 1000;
+const GIT_POLL_INTERVAL_MS: u64 = 10;
+
+fn run_git_bounded(program: &str, argv: &[&str], timeout_ms: u64) -> Result<String, String> {
+    let mut command = Command::new(program);
+    command.args(argv);
+    command.stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("failed to spawn {}: {}", program, e))?;
+
+    let limit = Duration::from_millis(timeout_ms);
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if start.elapsed() >= limit {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "harriet: {} timed out after {}ms; degrading to empty facts",
+                        program, timeout_ms
+                    ));
+                }
+                let remaining = limit.saturating_sub(start.elapsed());
+                let step = Duration::from_millis(GIT_POLL_INTERVAL_MS)
+                    .min(remaining)
+                    .max(Duration::from_millis(1));
+                std::thread::sleep(step);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("harriet: failed waiting for {}: {}", program, e));
+            }
+        }
+    }
+
+    let mut stdout = String::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        let _ = pipe.read_to_string(&mut stdout);
+    }
+    match child.wait() {
+        Ok(status) if status.success() => Ok(stdout),
+        Ok(status) => Err(format!(
+            "harriet: {} exited with status {}; degrading to empty facts",
+            program, status
+        )),
+        Err(e) => Err(format!(
+            "harriet: failed waiting for {}: {}; degrading to empty facts",
+            program, e
+        )),
+    }
+}
 
 pub fn match_glob(pattern: &str, path: &str) -> bool {
     let p_norm = path.trim_start_matches("./");
@@ -110,50 +167,64 @@ fn parse_porcelain_touched(output: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn git_touched_files(cwd: &Path) -> Vec<String> {
-    let out = Command::new("git")
-        .args(["-C", &cwd.display().to_string(), "status", "--porcelain"])
-        .output();
-    let Ok(o) = out else {
-        return Vec::new();
-    };
-    if !o.status.success() {
-        return Vec::new();
+fn git_touched_files_argv(program: &str, argv: &[&str], timeout_ms: u64) -> Vec<String> {
+    match run_git_bounded(program, argv, timeout_ms) {
+        Ok(out) => parse_porcelain_touched(&out),
+        Err(diagnostic) => {
+            eprintln!("{}", diagnostic);
+            Vec::new()
+        }
     }
-    parse_porcelain_touched(&String::from_utf8_lossy(&o.stdout))
+}
+
+fn git_diff_lines_argv(program: &str, argv: &[&str], timeout_ms: u64) -> usize {
+    match run_git_bounded(program, argv, timeout_ms) {
+        Ok(out) => out
+            .lines()
+            .map(|line| {
+                let mut parts = line.split_whitespace();
+                let add = parts
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let del = parts
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
+                add + del
+            })
+            .sum(),
+        Err(diagnostic) => {
+            eprintln!("{}", diagnostic);
+            0
+        }
+    }
+}
+
+pub fn git_touched_files_with_timeout(cwd: &Path, timeout_ms: u64) -> Vec<String> {
+    let cwd_display = cwd.display().to_string();
+    git_touched_files_argv(
+        "git",
+        &["-C", &cwd_display, "status", "--porcelain"],
+        timeout_ms,
+    )
+}
+
+pub fn git_diff_lines_with_timeout(cwd: &Path, timeout_ms: u64) -> usize {
+    let cwd_display = cwd.display().to_string();
+    git_diff_lines_argv(
+        "git",
+        &["-C", &cwd_display, "diff", "--numstat", "HEAD"],
+        timeout_ms,
+    )
+}
+
+pub fn git_touched_files(cwd: &Path) -> Vec<String> {
+    git_touched_files_with_timeout(cwd, DEFAULT_GIT_TIMEOUT_MS)
 }
 
 pub fn git_diff_lines(cwd: &Path) -> usize {
-    let out = Command::new("git")
-        .args([
-            "-C",
-            &cwd.display().to_string(),
-            "diff",
-            "--numstat",
-            "HEAD",
-        ])
-        .output();
-    let Ok(o) = out else {
-        return 0;
-    };
-    if !o.status.success() {
-        return 0;
-    }
-    String::from_utf8_lossy(&o.stdout)
-        .lines()
-        .map(|line| {
-            let mut parts = line.split_whitespace();
-            let add = parts
-                .next()
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(0);
-            let del = parts
-                .next()
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(0);
-            add + del
-        })
-        .sum()
+    git_diff_lines_with_timeout(cwd, DEFAULT_GIT_TIMEOUT_MS)
 }
 
 fn load_or_collect_git_facts(
@@ -161,7 +232,16 @@ fn load_or_collect_git_facts(
     cache_dir: Option<&Path>,
     ttl_ms: u64,
     ledger_len: usize,
+    git_timeout_ms: u64,
 ) -> (Vec<String>, usize) {
+    let collected = if git_timeout_ms == DEFAULT_GIT_TIMEOUT_MS {
+        (git_touched_files(cwd), git_diff_lines(cwd))
+    } else {
+        (
+            git_touched_files_with_timeout(cwd, git_timeout_ms),
+            git_diff_lines_with_timeout(cwd, git_timeout_ms),
+        )
+    };
     if let Some(dir) = cache_dir {
         let cpath = cache_file_path(dir, cwd);
         if let Ok(raw) = fs::read_to_string(&cpath) {
@@ -173,22 +253,19 @@ fn load_or_collect_git_facts(
                 }
             }
         }
-        let touched = git_touched_files(cwd);
-        let diff_lines = git_diff_lines(cwd);
         let entry = CachedGitFacts {
             ts_ms: now_ms(),
             ledger_len,
-            touched_files: touched.clone(),
-            diff_lines,
+            touched_files: collected.0.clone(),
+            diff_lines: collected.1,
         };
         if fs::create_dir_all(dir).is_ok() {
             if let Ok(encoded) = serde_json::to_string(&entry) {
                 let _ = fs::write(&cpath, encoded);
             }
         }
-        return (touched, diff_lines);
     }
-    (git_touched_files(cwd), git_diff_lines(cwd))
+    collected
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -212,6 +289,7 @@ pub fn collect_facts(
         cache_dir,
         cfg.limits.facts_cache_ttl_ms,
         ledger_rows.len(),
+        cfg.limits.git_timeout_ms,
     );
 
     let source_touched = touched_files
@@ -336,12 +414,28 @@ mod tests {
     fn caches_and_invalidates_git_facts() {
         let tmp = tempdir().unwrap();
         let cache = tmp.path().join("cache");
-        let (f1, d1) = load_or_collect_git_facts(tmp.path(), Some(&cache), 5000, 0);
+        let (f1, d1) = load_or_collect_git_facts(tmp.path(), Some(&cache), 5000, 0, 1000);
         assert!(f1.is_empty());
         assert_eq!(d1, 0);
         assert!(cache_file_path(&cache, tmp.path()).exists());
 
         invalidate_facts_cache(&cache, tmp.path());
         assert!(!cache_file_path(&cache, tmp.path()).exists());
+    }
+
+    #[test]
+    fn git_subprocess_timeout_degrades_to_empty_facts() {
+        let start = Instant::now();
+        let diagnostic = run_git_bounded("sh", &["-c", "sleep 30"], 20).unwrap_err();
+        assert!(
+            diagnostic.contains("timed out after 20ms"),
+            "unexpected diagnostic: {}",
+            diagnostic
+        );
+        assert!(start.elapsed() < Duration::from_secs(2));
+
+        assert!(git_touched_files_argv("sh", &["-c", "sleep 30"], 20).is_empty());
+        assert_eq!(git_diff_lines_argv("sh", &["-c", "sleep 30"], 20), 0);
+        assert!(start.elapsed() < Duration::from_secs(4));
     }
 }
