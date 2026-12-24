@@ -214,10 +214,12 @@ fn e2e_loop_break_triggers_after_three_identical_failures_even_with_bypass() {
         v_destructive["hookSpecificOutput"]["permissionDecision"],
         "deny"
     );
-    assert!(v_destructive["hookSpecificOutput"]["permissionDecisionReason"]
-        .as_str()
-        .unwrap()
-        .contains("destructive command"));
+    assert!(
+        v_destructive["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap()
+            .contains("destructive command")
+    );
 
     // Invalid regex in project .harriet.yaml causes `lint` to exit non-zero
     fs::write(
@@ -465,10 +467,22 @@ fn e2e_strict_schema_rejects_typos_and_post_compact_restores_open_state() {
     );
     assert!(compact.status.success());
     let cv: Value = serde_json::from_str(&stdout_str(&compact)).unwrap();
-    assert!(cv["hookSpecificOutput"]["additionalContext"]
+    let ctx = cv["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap()
-        .contains("deny-destructive-shell"));
+        .to_string();
+    assert!(ctx.contains("deny-destructive-shell"));
+
+    // Restoration is auditable and does not accumulate in open state (band=pass).
+    let log = run_harriet(home.path(), repo.path(), &["log", "10", "--json"], None);
+    let rows: Vec<Value> = serde_json::from_str(&stdout_str(&log)).unwrap();
+    let restore = rows
+        .iter()
+        .find(|r| r["rule_id"] == "open-state-restore")
+        .expect("open-state-restore ledger row");
+    assert_eq!(restore["band"], "pass");
+    assert_eq!(restore["action"], "inject_context");
+    assert_eq!(restore["bytes_injected"], ctx.len());
 
     // Typo in .harriet.yaml must fail `doctor`/`lint`, while `on` still fails open `{}`
     fs::write(
@@ -521,6 +535,98 @@ fn e2e_strict_schema_rejects_typos_and_post_compact_restores_open_state() {
     let err = String::from_utf8_lossy(&preset_fail_open.stderr);
     assert!(err.contains("Unknown preset `not-a-preset`"));
     assert!(err.contains("failing open"));
+
+    // Open-state restoration respects nudgeBudgetBytes on UTF-8 char boundaries.
+    let budget_home = tempdir().unwrap();
+    let budget_repo = tempdir().unwrap();
+    fs::write(
+        budget_repo.path().join(".harriet.yaml"),
+        r#"version: 1
+extends: []
+limits:
+  nudgeBudgetBytes: 20
+rules:
+  - id: "blocco-🔥-distruttivo"
+    when:
+      tool: Bash
+      arg_match: "rm -rf"
+    then:
+      action: gate_deny
+      reason: "blocked"
+"#,
+    )
+    .unwrap();
+    let b_block = run_harriet(
+        budget_home.path(),
+        budget_repo.path(),
+        &["on", "--host", "codex", "PreToolUse"],
+        Some(
+            r#"{"session_id":"s-budget","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}"#,
+        ),
+    );
+    let bb: Value = serde_json::from_str(&stdout_str(&b_block)).unwrap();
+    assert_eq!(bb["hookSpecificOutput"]["permissionDecision"], "deny");
+    let b_compact = run_harriet(
+        budget_home.path(),
+        budget_repo.path(),
+        &["on", "--host", "codex", "PostCompact"],
+        Some(r#"{"session_id":"s-budget"}"#),
+    );
+    let bv: Value = serde_json::from_str(&stdout_str(&b_compact)).unwrap();
+    let bctx = bv["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert_eq!(bctx, "- [block] blocco-");
+    assert!(bctx.len() <= 20);
+    let b_log = run_harriet(
+        budget_home.path(),
+        budget_repo.path(),
+        &["log", "10", "--json"],
+        None,
+    );
+    let b_rows: Vec<Value> = serde_json::from_str(&stdout_str(&b_log)).unwrap();
+    let b_restore = b_rows
+        .iter()
+        .find(|r| r["rule_id"] == "open-state-restore")
+        .expect("budgeted open-state-restore ledger row");
+    assert_eq!(b_restore["bytes_injected"], bctx.len());
+
+    // Observe mode skips open-state restoration injection entirely.
+    let obs_home = tempdir().unwrap();
+    let obs_repo = tempdir().unwrap();
+    let obs_block = run_harriet(
+        obs_home.path(),
+        obs_repo.path(),
+        &["on", "--host", "codex", "PreToolUse"],
+        Some(
+            r#"{"session_id":"s-observe","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}"#,
+        ),
+    );
+    let ob: Value = serde_json::from_str(&stdout_str(&obs_block)).unwrap();
+    assert_eq!(ob["hookSpecificOutput"]["permissionDecision"], "deny");
+    fs::write(
+        obs_repo.path().join(".harriet.yaml"),
+        "version: 1\nmode: observe\nextends: []\n",
+    )
+    .unwrap();
+    let obs_compact = run_harriet(
+        obs_home.path(),
+        obs_repo.path(),
+        &["on", "--host", "codex", "PostCompact"],
+        Some(r#"{"session_id":"s-observe"}"#),
+    );
+    assert!(obs_compact.status.success());
+    assert_eq!(stdout_str(&obs_compact).trim(), "{}");
+    let obs_log = run_harriet(
+        obs_home.path(),
+        obs_repo.path(),
+        &["log", "20", "--json"],
+        None,
+    );
+    let obs_rows: Vec<Value> = serde_json::from_str(&stdout_str(&obs_log)).unwrap();
+    assert!(obs_rows
+        .iter()
+        .all(|r| r["rule_id"] != "open-state-restore"));
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use crate::config::paths::{resolve_cache_dir, resolve_state_dir};
-use crate::config::schema::load_effective_config;
+use crate::config::schema::{load_effective_config, HarrietMode};
 use crate::core::facts::{collect_facts, invalidate_facts_cache};
 use crate::core::ledger::{
     append_row, compile_open_state, ledger_file_path, now_iso_utc, read_all_rows, LedgerRecord,
@@ -51,12 +51,51 @@ pub fn process_event(
         ev_lower.as_str(),
         "sessionstart" | "session_start" | "postcompact" | "post_compact"
     ) {
-        let open_state = compile_open_state(
-            &rows,
-            &ev.session,
-            loaded.config.limits.open_state_max_chars,
-        );
+        if loaded.config.mode == HarrietMode::Observe {
+            return Ok(PolicyDecision {
+                band: Band::Pass,
+                actions: Vec::new(),
+                observed_only: true,
+            });
+        }
+        let budget = loaded.config.limits.nudge_budget_bytes;
+        let compiled = if budget == 0 {
+            String::new()
+        } else {
+            compile_open_state(
+                &rows,
+                &ev.session,
+                loaded.config.limits.open_state_max_chars,
+            )
+        };
+        let open_state = if compiled.len() > budget {
+            // Truncate on a UTF-8 char boundary, matching policy nudge budgeting.
+            let mut boundary = budget;
+            while boundary > 0 && !compiled.is_char_boundary(boundary) {
+                boundary -= 1;
+            }
+            compiled[..boundary].to_string()
+        } else {
+            compiled
+        };
         if !open_state.is_empty() {
+            let bytes = open_state.len();
+            let _ = append_row(
+                &ledger_path,
+                &LedgerRecord {
+                    ts: now_iso_utc(),
+                    host: ev.host.clone(),
+                    session: ev.session.clone(),
+                    event: ev.event.clone(),
+                    rule_id: Some("open-state-restore".into()),
+                    band: "pass".into(),
+                    action: "inject_context".into(),
+                    bytes_injected: bytes,
+                    outcome: Some("pass".into()),
+                    signature: None,
+                    tool: ev.tool.clone(),
+                },
+            );
             return Ok(PolicyDecision {
                 band: Band::Nudge,
                 actions: vec![MatchedAction {
