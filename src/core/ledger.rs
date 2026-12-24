@@ -5,8 +5,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub fn default_schema_version() -> u32 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LedgerRecord {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub ts: String,
     pub host: String,
     pub session: String,
@@ -22,6 +28,8 @@ pub struct LedgerRecord {
     pub signature: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
+    #[serde(default)]
+    pub observed_only: bool,
 }
 
 pub fn now_iso_utc() -> String {
@@ -226,6 +234,7 @@ mod tests {
         append_row(
             &path,
             &LedgerRecord {
+                schema_version: default_schema_version(),
                 ts: "1".into(),
                 host: "codex".into(),
                 session: "s1".into(),
@@ -237,6 +246,7 @@ mod tests {
                 outcome: Some("block".into()),
                 signature: None,
                 tool: Some("Bash".into()),
+                observed_only: false,
             },
         )
         .unwrap();
@@ -251,6 +261,7 @@ mod tests {
 
     fn make_record(ts: &str) -> LedgerRecord {
         LedgerRecord {
+            schema_version: default_schema_version(),
             ts: ts.into(),
             host: "codex".into(),
             session: "s1".into(),
@@ -262,6 +273,7 @@ mod tests {
             outcome: None,
             signature: None,
             tool: None,
+            observed_only: false,
         }
     }
 
@@ -292,5 +304,24 @@ mod tests {
             vec!["1", "2", "3", "4", "5", "6", "7", "8"]
         );
         assert!(read_recent_rows(tmp.path(), 0).is_empty());
+    }
+
+    #[test]
+    fn old_rows_deserialize_with_default_schema_version_and_observed_only() {
+        let legacy = r#"{"ts":"1","host":"codex","session":"s1","event":"PreToolUse","band":"block","action":"gate_deny","bytes_injected":0}"#;
+        let row: LedgerRecord = serde_json::from_str(legacy).unwrap();
+        assert_eq!(row.schema_version, 1);
+        assert!(!row.observed_only);
+        assert_eq!(row.band, "block");
+
+        let observed = LedgerRecord {
+            observed_only: true,
+            ..make_record("2")
+        };
+        let line = serde_json::to_string(&observed).unwrap();
+        assert!(line.contains("\"schema_version\":1"));
+        assert!(line.contains("\"observed_only\":true"));
+        let parsed: LedgerRecord = serde_json::from_str(&line).unwrap();
+        assert_eq!(parsed, observed);
     }
 }

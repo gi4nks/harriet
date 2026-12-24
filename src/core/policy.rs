@@ -420,6 +420,7 @@ pub fn explain_rule(rule: &Rule, facts: &TurnFacts) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::config::presets::preset_rules;
+    use crate::core::ledger::default_schema_version;
 
     #[test]
     fn blocks_destructive_shell_and_never_suppresses_loop_break() {
@@ -498,6 +499,7 @@ mod tests {
         assert_eq!(d1.band, Band::Block);
 
         let prior = vec![LedgerRecord {
+            schema_version: default_schema_version(),
             ts: "1".into(),
             host: "codex".into(),
             session: "s-budget".into(),
@@ -509,6 +511,7 @@ mod tests {
             outcome: Some("block".into()),
             signature: None,
             tool: None,
+            observed_only: false,
         }];
         let d2 = evaluate_rules(
             &rules,
@@ -557,6 +560,7 @@ mod tests {
 
         // Same fact bucket (ets=1) stays deduplicated.
         let prior_same = vec![LedgerRecord {
+            schema_version: default_schema_version(),
             ts: "1".into(),
             host: "codex".into(),
             session: "s-dedup".into(),
@@ -568,6 +572,7 @@ mod tests {
             outcome: Some("nudge".into()),
             signature: Some(nudge_facts_signature(&f1)),
             tool: None,
+            observed_only: false,
         }];
         let d2 = evaluate_rules(
             &rules,
