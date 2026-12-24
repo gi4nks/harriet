@@ -36,10 +36,6 @@ detection:
     - "(?:^|[\\s;&|])(?:go\\s+test|cargo\\s+test|pytest|dotnet\\s+test)(?:\\s|$)"
 
 limits:
-  clarifyDeicticTokens: 8
-  featureReportMaxChars: 500
-  patchLines: 20
-  sameFailureLimit: 3
   maxContinuations: 1
   openStateMaxChars: 2500
   nudgeBudgetBytes: 500

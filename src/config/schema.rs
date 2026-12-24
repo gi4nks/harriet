@@ -64,10 +64,6 @@ impl Default for HarrietDetectionConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct HarrietLimitsConfig {
-    pub clarify_deictic_tokens: usize,
-    pub feature_report_max_chars: usize,
-    pub patch_lines: usize,
-    pub same_failure_limit: usize,
     pub max_continuations: usize,
     pub open_state_max_chars: usize,
     pub nudge_budget_bytes: usize,
@@ -80,10 +76,6 @@ pub struct HarrietLimitsConfig {
 impl Default for HarrietLimitsConfig {
     fn default() -> Self {
         Self {
-            clarify_deictic_tokens: 8,
-            feature_report_max_chars: 500,
-            patch_lines: 20,
-            same_failure_limit: 3,
             max_continuations: 1,
             open_state_max_chars: 2500,
             nudge_budget_bytes: 500,
@@ -305,5 +297,37 @@ rules:
         let loaded = load_effective_config(tmp.path(), tmp.path()).unwrap();
         assert!(loaded.config.extends.is_empty());
         assert!(loaded.effective_rules.is_empty());
+    }
+
+    #[test]
+    fn limits_defaults_and_rejects_removed_keys() {
+        assert_eq!(
+            HarrietLimitsConfig::default(),
+            HarrietLimitsConfig {
+                max_continuations: 1,
+                open_state_max_chars: 2500,
+                nudge_budget_bytes: 500,
+                git_timeout_ms: 1000,
+                facts_cache_ttl_ms: 3000,
+                ledger_scan_max_rows: 5000,
+                auto_prune_days: 0,
+            }
+        );
+
+        for removed in [
+            "clarifyDeicticTokens",
+            "featureReportMaxChars",
+            "patchLines",
+            "sameFailureLimit",
+        ] {
+            let raw = format!("version: 1\nlimits:\n  {}: 1\n", removed);
+            let err = parse_partial_config_str(&raw, false).unwrap_err();
+            assert!(
+                err.contains("unknown field") && err.contains(removed),
+                "expected unknown field error for {}, got: {}",
+                removed,
+                err
+            );
+        }
     }
 }
