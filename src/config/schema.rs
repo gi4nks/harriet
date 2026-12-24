@@ -73,6 +73,8 @@ pub struct HarrietLimitsConfig {
     pub nudge_budget_bytes: usize,
     pub git_timeout_ms: u64,
     pub facts_cache_ttl_ms: u64,
+    pub ledger_scan_max_rows: usize,
+    pub auto_prune_days: u64,
 }
 
 impl Default for HarrietLimitsConfig {
@@ -87,6 +89,8 @@ impl Default for HarrietLimitsConfig {
             nudge_budget_bytes: 500,
             git_timeout_ms: 1000,
             facts_cache_ttl_ms: 3000,
+            ledger_scan_max_rows: 5000,
+            auto_prune_days: 0,
         }
     }
 }
