@@ -861,6 +861,114 @@ fn e2e_install_uninstall_explain_and_log_filters_prune() {
     assert!(eval_exp.status.success());
     assert!(stdout_str(&eval_exp).contains("Decision:"));
 
+    // All 17 RuleWhen fields are explained by both `explain` and `eval --explain`
+    fs::create_dir_all(repo.path().join("docs").join("specs")).unwrap();
+    fs::write(
+        repo.path().join(".harriet.yaml"),
+        r#"version: 1
+extends:
+  - safety
+rules:
+  - id: explain-all-fields
+    when:
+      event: PreToolUse
+      tool: Bash
+      arg_match: "cargo\\s+test"
+      path_glob: "**"
+      same_failure_gte: 0
+      edits_since_test_gte: 0
+      completion_claim: false
+      verification_missing: false
+      source_touched: false
+      substantive: false
+      tests_untouched: false
+      specs_present: true
+      specs_untouched: false
+      changelog_untouched: false
+      intent: "fix|refactor"
+      prompt_tokens_lte: 8
+      prompt_has_deictic: true
+    then:
+      action: log_only
+"#,
+    )
+    .unwrap();
+    let all_exp = run_harriet(
+        home.path(),
+        repo.path(),
+        &[
+            "explain",
+            "explain-all-fields",
+            "--tool",
+            "Bash",
+            "--args",
+            "cargo test",
+            "--prompt",
+            "fix this",
+        ],
+        None,
+    );
+    assert!(all_exp.status.success());
+    let all_exp_out = stdout_str(&all_exp);
+    let condition_lines: Vec<&str> = all_exp_out
+        .lines()
+        .filter(|l| l.starts_with("  ✓") || l.starts_with("  ✗"))
+        .collect();
+    assert_eq!(condition_lines.len(), 17, "{all_exp_out}");
+    assert!(
+        condition_lines.iter().all(|l| l.starts_with("  ✓")),
+        "{all_exp_out}"
+    );
+    for field in [
+        "tests_untouched=false",
+        "specs_present=true",
+        "specs_untouched=false",
+        "changelog_untouched=false",
+        "prompt_tokens_lte=8 (actual=2)",
+        "prompt_has_deictic=true",
+    ] {
+        assert!(
+            all_exp_out.contains(field),
+            "missing {field}: {all_exp_out}"
+        );
+    }
+
+    let all_eval_exp = run_harriet(
+        home.path(),
+        repo.path(),
+        &[
+            "eval",
+            "--explain",
+            "--event",
+            "PreToolUse",
+            "--tool",
+            "Bash",
+            "--args",
+            "cargo test",
+            "--prompt",
+            "fix this",
+        ],
+        None,
+    );
+    assert!(all_eval_exp.status.success());
+    let all_eval_out = stdout_str(&all_eval_exp);
+    assert!(
+        all_eval_out.contains("✓ specs_present=true"),
+        "{all_eval_out}"
+    );
+    assert!(
+        all_eval_out.contains("✓ tests_untouched=false"),
+        "{all_eval_out}"
+    );
+    assert!(
+        all_eval_out.contains("✓ prompt_tokens_lte=8 (actual=2)"),
+        "{all_eval_out}"
+    );
+    assert!(
+        all_eval_out.contains("✓ prompt_has_deictic=true"),
+        "{all_eval_out}"
+    );
+
     // Filtered JSON log & prune
     let _ = run_harriet(
         home.path(),

@@ -83,103 +83,161 @@ pub struct PolicyDecision {
     pub observed_only: bool,
 }
 
-fn rule_matches(rule: &Rule, facts: &TurnFacts) -> bool {
-    let w = &rule.when;
+/// Outcome of a single configured `RuleWhen` condition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConditionOutcome {
+    pub name: &'static str,
+    pub expected: String,
+    pub actual: String,
+    pub ok: bool,
+}
+
+/// Single evaluator for all 17 `RuleWhen` fields, shared by policy matching
+/// and `explain` so the reported conditions always mirror the real decision.
+fn evaluate_conditions(w: &RuleWhen, facts: &TurnFacts) -> Vec<ConditionOutcome> {
+    let mut outcomes = Vec::new();
+    let mut push = |name: &'static str, expected: String, actual: String, ok: bool| {
+        outcomes.push(ConditionOutcome {
+            name,
+            expected,
+            actual,
+            ok,
+        });
+    };
+
     if let Some(ev) = &w.event {
-        if !facts.event.eq_ignore_ascii_case(ev) {
-            return false;
-        }
+        let ok = facts.event.eq_ignore_ascii_case(ev);
+        push("event", ev.clone(), facts.event.clone(), ok);
     }
     if let Some(tool) = &w.tool {
-        let Some(ft) = &facts.tool else {
-            return false;
-        };
-        if !ft.eq_ignore_ascii_case(tool) {
-            return false;
-        }
+        let actual = facts.tool.as_deref().unwrap_or("<none>");
+        let ok = facts
+            .tool
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case(tool));
+        push("tool", tool.clone(), actual.to_string(), ok);
     }
     if let Some(pat) = &w.arg_match {
         let hay = facts.args.as_deref().unwrap_or("");
-        match cached_regex(pat) {
-            Some(re) if re.is_match(hay) => {}
-            _ => return false,
-        }
+        let ok = cached_regex(pat).is_some_and(|re| re.is_match(hay));
+        push("arg_match", format!("/{}/", pat), format!("{:?}", hay), ok);
     }
     if let Some(glob) = &w.path_glob {
         let hay = facts.args.as_deref().unwrap_or("");
-        if !match_glob(glob, hay) {
-            return false;
-        }
+        let ok = match_glob(glob, hay);
+        push("path_glob", glob.clone(), format!("{:?}", hay), ok);
     }
     if let Some(n) = w.same_failure_gte {
-        if facts.same_failure_count < n {
-            return false;
-        }
+        let ok = facts.same_failure_count >= n;
+        push(
+            "same_failure_gte",
+            n.to_string(),
+            facts.same_failure_count.to_string(),
+            ok,
+        );
     }
     if let Some(n) = w.edits_since_test_gte {
-        if facts.edits_since_test < n {
-            return false;
-        }
+        let ok = facts.edits_since_test >= n;
+        push(
+            "edits_since_test_gte",
+            n.to_string(),
+            facts.edits_since_test.to_string(),
+            ok,
+        );
     }
     if let Some(b) = w.completion_claim {
-        if facts.completion_claim != b {
-            return false;
-        }
+        push(
+            "completion_claim",
+            b.to_string(),
+            facts.completion_claim.to_string(),
+            facts.completion_claim == b,
+        );
     }
     if let Some(b) = w.verification_missing {
-        if facts.verification_missing != b {
-            return false;
-        }
+        push(
+            "verification_missing",
+            b.to_string(),
+            facts.verification_missing.to_string(),
+            facts.verification_missing == b,
+        );
     }
     if let Some(b) = w.source_touched {
-        if facts.source_touched != b {
-            return false;
-        }
+        push(
+            "source_touched",
+            b.to_string(),
+            facts.source_touched.to_string(),
+            facts.source_touched == b,
+        );
     }
     if let Some(b) = w.substantive {
-        if facts.substantive != b {
-            return false;
-        }
+        push(
+            "substantive",
+            b.to_string(),
+            facts.substantive.to_string(),
+            facts.substantive == b,
+        );
     }
     if let Some(b) = w.tests_untouched {
-        if facts.tests_untouched != b {
-            return false;
-        }
+        push(
+            "tests_untouched",
+            b.to_string(),
+            facts.tests_untouched.to_string(),
+            facts.tests_untouched == b,
+        );
     }
     if let Some(b) = w.specs_present {
-        if facts.specs_present != b {
-            return false;
-        }
+        push(
+            "specs_present",
+            b.to_string(),
+            facts.specs_present.to_string(),
+            facts.specs_present == b,
+        );
     }
     if let Some(b) = w.specs_untouched {
-        if facts.specs_untouched != b {
-            return false;
-        }
+        push(
+            "specs_untouched",
+            b.to_string(),
+            facts.specs_untouched.to_string(),
+            facts.specs_untouched == b,
+        );
     }
     if let Some(b) = w.changelog_untouched {
-        if facts.changelog_untouched != b {
-            return false;
-        }
+        push(
+            "changelog_untouched",
+            b.to_string(),
+            facts.changelog_untouched.to_string(),
+            facts.changelog_untouched == b,
+        );
     }
     if let Some(intent_pat) = &w.intent {
-        if !intent_pat
+        let ok = intent_pat
             .split('|')
-            .any(|p| p.trim().eq_ignore_ascii_case(&facts.intent))
-        {
-            return false;
-        }
+            .any(|p| p.trim().eq_ignore_ascii_case(&facts.intent));
+        push("intent", intent_pat.clone(), facts.intent.clone(), ok);
     }
     if let Some(max_tok) = w.prompt_tokens_lte {
-        if facts.prompt_tokens > max_tok {
-            return false;
-        }
+        let ok = facts.prompt_tokens <= max_tok;
+        push(
+            "prompt_tokens_lte",
+            max_tok.to_string(),
+            facts.prompt_tokens.to_string(),
+            ok,
+        );
     }
     if let Some(b) = w.prompt_has_deictic {
-        if facts.has_deictic != b {
-            return false;
-        }
+        push(
+            "prompt_has_deictic",
+            b.to_string(),
+            facts.has_deictic.to_string(),
+            facts.has_deictic == b,
+        );
     }
-    true
+
+    outcomes
+}
+
+fn rule_matches(rule: &Rule, facts: &TurnFacts) -> bool {
+    evaluate_conditions(&rule.when, facts).iter().all(|c| c.ok)
 }
 
 /// Per-fact dedup key for nudge/context actions: rule_id + band are implicit
@@ -340,106 +398,22 @@ pub fn evaluate_rules(
 }
 
 pub fn explain_rule(rule: &Rule, facts: &TurnFacts) -> Vec<String> {
-    let w = &rule.when;
-    let mut lines = Vec::new();
-    let mark = |ok: bool| if ok { "✓" } else { "✗" };
-
-    if let Some(ev) = &w.event {
-        let ok = facts.event.eq_ignore_ascii_case(ev);
-        lines.push(format!(
-            "{} event={} (actual={})",
-            mark(ok),
-            ev,
-            facts.event
-        ));
+    let outcomes = evaluate_conditions(&rule.when, facts);
+    if outcomes.is_empty() {
+        return vec!["✓ (unconditional rule)".into()];
     }
-    if let Some(tool) = &w.tool {
-        let actual = facts.tool.as_deref().unwrap_or("<none>");
-        let ok = facts
-            .tool
-            .as_deref()
-            .is_some_and(|t| t.eq_ignore_ascii_case(tool));
-        lines.push(format!("{} tool={} (actual={})", mark(ok), tool, actual));
-    }
-    if let Some(pat) = &w.arg_match {
-        let hay = facts.args.as_deref().unwrap_or("");
-        let ok = cached_regex(pat).is_some_and(|re| re.is_match(hay));
-        lines.push(format!("{} arg_match=/{}/ (args={:?})", mark(ok), pat, hay));
-    }
-    if let Some(glob) = &w.path_glob {
-        let hay = facts.args.as_deref().unwrap_or("");
-        let ok = match_glob(glob, hay);
-        lines.push(format!("{} path_glob={} (args={:?})", mark(ok), glob, hay));
-    }
-    if let Some(n) = w.same_failure_gte {
-        let ok = facts.same_failure_count >= n;
-        lines.push(format!(
-            "{} same_failure_gte={} (actual={})",
-            mark(ok),
-            n,
-            facts.same_failure_count
-        ));
-    }
-    if let Some(n) = w.edits_since_test_gte {
-        let ok = facts.edits_since_test >= n;
-        lines.push(format!(
-            "{} edits_since_test_gte={} (actual={})",
-            mark(ok),
-            n,
-            facts.edits_since_test
-        ));
-    }
-    if let Some(b) = w.completion_claim {
-        let ok = facts.completion_claim == b;
-        lines.push(format!(
-            "{} completion_claim={} (actual={})",
-            mark(ok),
-            b,
-            facts.completion_claim
-        ));
-    }
-    if let Some(b) = w.verification_missing {
-        let ok = facts.verification_missing == b;
-        lines.push(format!(
-            "{} verification_missing={} (actual={})",
-            mark(ok),
-            b,
-            facts.verification_missing
-        ));
-    }
-    if let Some(b) = w.source_touched {
-        let ok = facts.source_touched == b;
-        lines.push(format!(
-            "{} source_touched={} (actual={})",
-            mark(ok),
-            b,
-            facts.source_touched
-        ));
-    }
-    if let Some(b) = w.substantive {
-        let ok = facts.substantive == b;
-        lines.push(format!(
-            "{} substantive={} (actual={})",
-            mark(ok),
-            b,
-            facts.substantive
-        ));
-    }
-    if let Some(intent) = &w.intent {
-        let ok = intent
-            .split('|')
-            .any(|p| p.trim().eq_ignore_ascii_case(&facts.intent));
-        lines.push(format!(
-            "{} intent={} (actual={})",
-            mark(ok),
-            intent,
-            facts.intent
-        ));
-    }
-    if lines.is_empty() {
-        lines.push("✓ (unconditional rule)".into());
-    }
-    lines
+    outcomes
+        .into_iter()
+        .map(|c| {
+            format!(
+                "{} {}={} (actual={})",
+                if c.ok { "✓" } else { "✗" },
+                c.name,
+                c.expected,
+                c.actual
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -773,5 +747,117 @@ mod tests {
         assert!(d_bad.actions.is_empty());
         assert!(!regex_cache_contains("["));
         assert_eq!(regex_cache_len(), len1);
+    }
+
+    #[test]
+    fn explain_reports_all_17_conditions_and_matches_policy() {
+        let rule = Rule {
+            id: "all-conditions".into(),
+            enabled: true,
+            allow_bypass_permissions: None,
+            when: RuleWhen {
+                event: Some("PreToolUse".into()),
+                tool: Some("Bash".into()),
+                arg_match: Some("cargo\\s+test".into()),
+                path_glob: Some("**".into()),
+                same_failure_gte: Some(2),
+                edits_since_test_gte: Some(3),
+                completion_claim: Some(false),
+                verification_missing: Some(true),
+                source_touched: Some(true),
+                substantive: Some(true),
+                tests_untouched: Some(false),
+                specs_present: Some(true),
+                specs_untouched: Some(true),
+                changelog_untouched: Some(false),
+                intent: Some("fix|refactor".into()),
+                prompt_tokens_lte: Some(12),
+                prompt_has_deictic: Some(true),
+            },
+            then: RuleThen {
+                action: RuleAction::LogOnly,
+                ..Default::default()
+            },
+        };
+        let facts = TurnFacts {
+            event: "PreToolUse".into(),
+            tool: Some("Bash".into()),
+            args: Some("cargo test".into()),
+            prompt_tokens: 8,
+            has_deictic: true,
+            intent: "fix".into(),
+            verification_missing: true,
+            same_failure_count: 2,
+            edits_since_test: 3,
+            source_touched: true,
+            substantive: true,
+            tests_untouched: false,
+            specs_present: true,
+            specs_untouched: true,
+            changelog_untouched: false,
+            ..Default::default()
+        };
+
+        let outcomes = evaluate_conditions(&rule.when, &facts);
+        let expected_names = [
+            "event",
+            "tool",
+            "arg_match",
+            "path_glob",
+            "same_failure_gte",
+            "edits_since_test_gte",
+            "completion_claim",
+            "verification_missing",
+            "source_touched",
+            "substantive",
+            "tests_untouched",
+            "specs_present",
+            "specs_untouched",
+            "changelog_untouched",
+            "intent",
+            "prompt_tokens_lte",
+            "prompt_has_deictic",
+        ];
+        let names: Vec<&str> = outcomes.iter().map(|c| c.name).collect();
+        assert_eq!(names, expected_names);
+        assert!(outcomes.iter().all(|c| c.ok));
+        assert!(rule_matches(&rule, &facts));
+
+        let lines = explain_rule(&rule, &facts);
+        assert_eq!(lines.len(), 17);
+        assert!(lines.iter().all(|l| l.starts_with('✓')));
+        assert!(lines.iter().any(|l| l.starts_with("✓ specs_present=true")));
+        assert!(lines
+            .iter()
+            .any(|l| l.starts_with("✓ tests_untouched=false")));
+        assert!(lines
+            .iter()
+            .any(|l| l.starts_with("✓ specs_untouched=true")));
+        assert!(lines
+            .iter()
+            .any(|l| l.starts_with("✓ changelog_untouched=false")));
+        assert!(lines
+            .iter()
+            .any(|l| l.starts_with("✓ prompt_tokens_lte=12 (actual=8)")));
+        assert!(lines
+            .iter()
+            .any(|l| l.starts_with("✓ prompt_has_deictic=true")));
+
+        // One failing condition flips both explanation and match outcome.
+        let mut bad_facts = facts;
+        bad_facts.prompt_tokens = 13;
+        let bad_outcomes = evaluate_conditions(&rule.when, &bad_facts);
+        assert_eq!(
+            bad_outcomes
+                .iter()
+                .filter(|c| !c.ok)
+                .map(|c| c.name)
+                .collect::<Vec<_>>(),
+            vec!["prompt_tokens_lte"]
+        );
+        assert!(!rule_matches(&rule, &bad_facts));
+        assert!(explain_rule(&rule, &bad_facts)
+            .iter()
+            .any(|l| l.starts_with("✗ prompt_tokens_lte=12 (actual=13)")));
     }
 }
