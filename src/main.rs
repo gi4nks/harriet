@@ -1,7 +1,6 @@
 mod adapters;
 mod config;
 mod core;
-mod installer;
 mod runtime;
 
 use adapters::{is_valid_host, parse_host_payload, serialize_canonical, serialize_host_decision};
@@ -14,7 +13,7 @@ use core::ledger::{compile_open_state, prune_ledger, read_all_rows, summarize_le
 use core::lint::lint_rules;
 use core::policy::{evaluate_rules, explain_rule};
 use core::rule_test::{load_test_suite, run_test_suite};
-use installer::{install_host_hooks, uninstall_host_hooks};
+use harriet::installer::{install_host_hooks, uninstall_host_hooks};
 use owo_colors::OwoColorize;
 use runtime::host_runtime::process_event;
 use std::fs;
@@ -95,6 +94,9 @@ enum Commands {
         host: String,
         #[arg(long)]
         target: Option<PathBuf>,
+        /// Overwrite an existing non-Harriet shim
+        #[arg(long)]
+        force: bool,
     },
     /// Safely remove Harriet hooks from a coding agent host config
     Uninstall {
@@ -383,20 +385,22 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Commands::Install { host, target } => {
-            match install_host_hooks(&host, &cwd, &home, target.as_deref()) {
-                Ok(path) => println!(
-                    "{} Installed Harriet hooks for {} at {}",
-                    "✓".green().bold(),
-                    host.cyan(),
-                    path.display()
-                ),
-                Err(e) => {
-                    eprintln!("{}", e.red());
-                    std::process::exit(1);
-                }
+        Commands::Install {
+            host,
+            target,
+            force,
+        } => match install_host_hooks(&host, &cwd, &home, target.as_deref(), force) {
+            Ok(path) => println!(
+                "{} Installed Harriet hooks for {} at {}",
+                "✓".green().bold(),
+                host.cyan(),
+                path.display()
+            ),
+            Err(e) => {
+                eprintln!("{}", e.red());
+                std::process::exit(1);
             }
-        }
+        },
         Commands::Uninstall { host, target } => {
             match uninstall_host_hooks(&host, &cwd, &home, target.as_deref()) {
                 Ok(path) => println!(
