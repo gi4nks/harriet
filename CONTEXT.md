@@ -58,3 +58,4 @@ Before writing new logic, check for existing helpers:
 - **ADR-0009** — Bounded, Deduplicated Nudges (per-fact signature dedup, budgeted bytes, continuation cap).
 - **ADR-0010** — Fail-Closed Config Resolution with Fail-Open Hook Output (unknown presets error in CLI, `{}` on stderr-diagnosed hook stdout).
 - **ADR-0011** — Unbypassable Safety Gates and Bounded, Audited Open-State Restoration.
+- **ADR-0012** — Deliberate Performance and Consistency Boundaries (bounded ledger scan/auto-prune, TTL Git facts cache, cached regexes, command-only `gate_rewrite`).
