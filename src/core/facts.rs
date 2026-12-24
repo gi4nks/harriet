@@ -5,6 +5,8 @@ use crate::core::triage::{triage_prompt, TurnFacts};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -13,6 +15,43 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_GIT_TIMEOUT_MS: u64 = 1000;
 const GIT_POLL_INTERVAL_MS: u64 = 10;
+const MAX_REGEX_CACHE_ENTRIES: usize = 512;
+
+thread_local! {
+    static REGEX_CACHE: RefCell<HashMap<String, &'static Regex>> = RefCell::new(HashMap::new());
+}
+
+/// Return a cached compiled regex for `pattern`, or `None` if the pattern is invalid.
+/// The cache is bounded per thread; invalid patterns are never cached.
+pub(crate) fn cached_regex(pattern: &str) -> Option<&'static Regex> {
+    REGEX_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(re) = cache.get(pattern) {
+            return Some(*re);
+        }
+        if cache.len() >= MAX_REGEX_CACHE_ENTRIES {
+            cache.clear();
+        }
+        let re: &'static Regex = Box::leak(Box::new(Regex::new(pattern).ok()?));
+        cache.insert(pattern.to_string(), re);
+        Some(re)
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn regex_cache_len() -> usize {
+    REGEX_CACHE.with(|cache| cache.borrow().len())
+}
+
+#[cfg(test)]
+pub(crate) fn regex_cache_contains(pattern: &str) -> bool {
+    REGEX_CACHE.with(|cache| cache.borrow().contains_key(pattern))
+}
+
+#[cfg(test)]
+pub(crate) fn clear_regex_cache() {
+    REGEX_CACHE.with(|cache| cache.borrow_mut().clear());
+}
 
 fn run_git_bounded(program: &str, argv: &[&str], timeout_ms: u64) -> Result<String, String> {
     let mut command = Command::new(program);
@@ -99,7 +138,7 @@ pub fn match_glob(pattern: &str, path: &str) -> bool {
         }
     }
     re.push('$');
-    Regex::new(&re).is_ok_and(|r| r.is_match(p_norm))
+    cached_regex(&re).is_some_and(|r| r.is_match(p_norm))
 }
 
 pub fn matches_any_glob(patterns: &[String], path: &str) -> bool {
@@ -437,5 +476,29 @@ mod tests {
         assert!(git_touched_files_argv("sh", &["-c", "sleep 30"], 20).is_empty());
         assert_eq!(git_diff_lines_argv("sh", &["-c", "sleep 30"], 20), 0);
         assert!(start.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn cached_regex_reuses_compiled_pattern_and_stays_bounded() {
+        clear_regex_cache();
+        let pat = r"^src/[a-z_]+\.rs$";
+        let first = cached_regex(pat).unwrap();
+        let second = cached_regex(pat).unwrap();
+        assert!(std::ptr::eq(first, second), "expected cache hit");
+        assert_eq!(regex_cache_len(), 1);
+        assert!(regex_cache_contains(pat));
+
+        // Invalid patterns are never cached.
+        assert!(cached_regex("[").is_none());
+        assert!(!regex_cache_contains("["));
+        assert_eq!(regex_cache_len(), 1);
+
+        assert!(match_glob("src/**", "src/main.rs"));
+        assert_eq!(regex_cache_len(), 2);
+
+        for i in 0..MAX_REGEX_CACHE_ENTRIES + 10 {
+            cached_regex(&format!("^pattern-{}$", i));
+        }
+        assert!(regex_cache_len() <= MAX_REGEX_CACHE_ENTRIES);
     }
 }
