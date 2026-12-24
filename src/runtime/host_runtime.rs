@@ -2,8 +2,8 @@ use crate::config::paths::{resolve_cache_dir, resolve_state_dir};
 use crate::config::schema::{load_effective_config, HarrietMode};
 use crate::core::facts::{collect_facts, invalidate_facts_cache};
 use crate::core::ledger::{
-    append_row, compile_open_state, ledger_file_path, now_iso_utc, prune_ledger, read_recent_rows,
-    LedgerRecord,
+    append_row, compile_open_state, default_schema_version, ledger_file_path, now_iso_utc,
+    prune_ledger, read_recent_rows, LedgerRecord,
 };
 use crate::core::policy::{
     evaluate_rules, nudge_facts_signature, MatchedAction, PolicyDecision, RuleAction,
@@ -87,6 +87,7 @@ pub fn process_event(
             let _ = append_row(
                 &ledger_path,
                 &LedgerRecord {
+                    schema_version: default_schema_version(),
                     ts: now_iso_utc(),
                     host: ev.host.clone(),
                     session: ev.session.clone(),
@@ -98,6 +99,7 @@ pub fn process_event(
                     outcome: Some("pass".into()),
                     signature: None,
                     tool: ev.tool.clone(),
+                    observed_only: loaded.config.mode == HarrietMode::Observe,
                 },
             );
             return Ok(PolicyDecision {
@@ -141,6 +143,7 @@ pub fn process_event(
         let _ = append_row(
             &ledger_path,
             &LedgerRecord {
+                schema_version: default_schema_version(),
                 ts: now_iso_utc(),
                 host: ev.host.clone(),
                 session: ev.session.clone(),
@@ -152,6 +155,7 @@ pub fn process_event(
                 outcome,
                 signature: sig,
                 tool: ev.tool.clone(),
+                observed_only: loaded.config.mode == HarrietMode::Observe,
             },
         );
         return Ok(PolicyDecision {
@@ -187,6 +191,7 @@ pub fn process_event(
         let _ = append_row(
             &ledger_path,
             &LedgerRecord {
+                schema_version: default_schema_version(),
                 ts: now_iso_utc(),
                 host: ev.host.clone(),
                 session: ev.session.clone(),
@@ -198,6 +203,7 @@ pub fn process_event(
                 outcome: None,
                 signature: None,
                 tool: ev.tool.clone(),
+                observed_only: decision.observed_only,
             },
         );
     } else {
@@ -227,6 +233,7 @@ pub fn process_event(
             let _ = append_row(
                 &ledger_path,
                 &LedgerRecord {
+                    schema_version: default_schema_version(),
                     ts: now_iso_utc(),
                     host: ev.host.clone(),
                     session: ev.session.clone(),
@@ -245,6 +252,7 @@ pub fn process_event(
                         None
                     },
                     tool: ev.tool.clone(),
+                    observed_only: decision.observed_only,
                 },
             );
         }

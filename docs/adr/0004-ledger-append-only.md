@@ -10,16 +10,16 @@ Harriet derives facts (session activity, continuation counts, file touch history
 
 ## Decision
 
-1. **Append-only JSONL, daily-sharded**: the ledger is a directory of newline-delimited JSON files, one per UTC day. `ledger_file_path(base_dir)` maps the current day number (`unix_secs / 86_400`) to `day-<day-number>.jsonl` inside the base directory. Records are only ever appended (`append_row`), never mutated or reordered in place. This gives crash-safety (a torn last line is trivially truncated), simple auditing, cheap sequential scans, and natural time-bounded files.
+1. **Append-only JSONL, daily-sharded**: the ledger is a directory of newline-delimited JSON files named `day-<unix_secs/86400>.jsonl`, where the shard number is the current Unix epoch day (`unix_secs / 86_400`, computed by `ledger_file_path(base_dir)`). Records are only ever appended (`append_row`), never mutated or reordered in place. This gives simple auditing, cheap sequential scans, and natural time-bounded files.
 2. **Pruning**: `prune_ledger(base_dir, keep_days)` removes whole day files whose day number is older than `today - keep_days` (cutoff computed with saturating subtraction), returning the number of removed files. Pruning is the only way records leave the ledger; nothing overwrites or rewrites history implicitly.
-3. **Aggregation**: `read_all_rows(base_dir)` reads every `*.jsonl` file in the ledger directory in sorted order and concatenates the parsed records, so consumers see a single chronological view across day shards.
-4. **Record fields**: `LedgerRecord` carries `ts`, `host`, `session`, `event`, optional `rule_id`, `band`, `action`, `bytes_injected` (context bytes injected for the event), optional `outcome`, optional `signature` (decision signature for dedup/audit), and optional `tool`.
+3. **Aggregation and tolerant reads**: `read_all_rows(base_dir)` reads every `*.jsonl` file in the ledger directory in sorted order and concatenates the parsed records, so consumers see a single chronological view across day shards. `read_rows` and `read_recent_rows` skip blank lines and silently ignore lines that fail JSON deserialization (e.g. a torn trailing line from a crash), rather than aborting the scan; `read_recent_rows` scans shards newest-to-oldest with an explicit row cap.
+4. **Record fields**: `LedgerRecord` carries `schema_version` (optional on older rows, defaulting to `1` on deserialization and always written as `1` on new rows), `ts` (Unix epoch seconds as a decimal string from `now_iso_utc`, not an ISO-8601 timestamp), `host`, `session`, `event`, optional `rule_id`, `band`, `action`, `bytes_injected` (context bytes injected for the event), optional `outcome`, optional `signature` (decision signature for dedup/audit), optional `tool`, and `observed_only` (`#[serde(default)]`, false; true for observe-mode rule matches).
 5. **Fact TTL cache**: derived Git facts carry a TTL (`limits.factsCacheTtlMs`, default 3000 ms) and are cached across hook invocations as per-cwd `facts-<sha256-prefix>.json` files in the cache directory (`cache_file_path` in `src/core/facts.rs`), storing `ts_ms` and `ledger_len` alongside the facts and invalidated by TTL expiry, ledger-length change, and explicit `invalidate_facts_cache` calls.
 
 ## Consequences
 
 - The ledger is tamper-evident enough for audit and easy to inspect with standard tools (`jq`, `tail`).
-- Crash recovery is trivial: truncate a partial trailing line and continue appending.
+- Crash recovery is tolerant: malformed or blank lines are skipped on read and appends simply continue; a partial trailing line can still be truncated manually if desired.
 - Hook latency stays low because facts are served from the TTL cache within its window; correctness is bounded by the TTL.
 - Disk growth is bounded by pruning; `harriet stats` / `harriet log` expose ledger state so users can see what is retained.
 - Any future change to record format must be backward-compatible or versioned, since old entries remain readable until pruned.
