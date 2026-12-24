@@ -200,6 +200,25 @@ fn e2e_loop_break_triggers_after_three_identical_failures_even_with_bypass() {
         .unwrap()
         .contains("3x identical failure"));
 
+    // Safety gates also remain unbypassable under bypassPermissions.
+    let destructive_pre = r#"{"session_id":"safety-bypass","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"},"permission_mode":"bypassPermissions"}"#;
+    let denied_destructive = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "codex", "PreToolUse"],
+        Some(destructive_pre),
+    );
+    assert!(denied_destructive.status.success());
+    let v_destructive: Value = serde_json::from_str(&stdout_str(&denied_destructive)).unwrap();
+    assert_eq!(
+        v_destructive["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
+    assert!(v_destructive["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap()
+        .contains("destructive command"));
+
     // Invalid regex in project .harriet.yaml causes `lint` to exit non-zero
     fs::write(
         repo.path().join(".harriet.yaml"),

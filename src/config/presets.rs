@@ -22,6 +22,7 @@ fn rule(id: &str, when: RuleWhen, then: RuleThen, allow_bypass: Option<bool>) ->
 pub fn preset_rules(name: &str) -> Result<Vec<Rule>, String> {
     match name {
         "safety" => Ok(vec![
+            // Safety gates are unbypassable: permission_mode=bypassPermissions must not disable them.
             rule(
                 "deny-destructive-shell",
                 RuleWhen {
@@ -34,7 +35,7 @@ pub fn preset_rules(name: &str) -> Result<Vec<Rule>, String> {
                     reason: Some("Blocked by safety gate (destructive command)".into()),
                     ..Default::default()
                 },
-                None,
+                Some(false),
             ),
             rule(
                 "deny-env-read",
@@ -48,7 +49,7 @@ pub fn preset_rules(name: &str) -> Result<Vec<Rule>, String> {
                     reason: Some("Blocked by safety gate (secrets exposure)".into()),
                     ..Default::default()
                 },
-                None,
+                Some(false),
             ),
             rule(
                 "deny-env-read-tool",
@@ -62,7 +63,7 @@ pub fn preset_rules(name: &str) -> Result<Vec<Rule>, String> {
                     reason: Some("Blocked by safety gate (secrets exposure)".into()),
                     ..Default::default()
                 },
-                None,
+                Some(false),
             ),
             rule(
                 "deny-git-destructive",
@@ -76,7 +77,7 @@ pub fn preset_rules(name: &str) -> Result<Vec<Rule>, String> {
                     reason: Some("Blocked by safety gate (destructive git command)".into()),
                     ..Default::default()
                 },
-                None,
+                Some(false),
             ),
             rule(
                 "deny-force-push",
@@ -90,7 +91,7 @@ pub fn preset_rules(name: &str) -> Result<Vec<Rule>, String> {
                     reason: Some("Blocked by safety gate (force push)".into()),
                     ..Default::default()
                 },
-                None,
+                Some(false),
             ),
             rule(
                 "dependency-review",
@@ -104,7 +105,7 @@ pub fn preset_rules(name: &str) -> Result<Vec<Rule>, String> {
                     reason: Some("Dependency change detected; review runtime dependency impact.".into()),
                     ..Default::default()
                 },
-                None,
+                Some(false),
             ),
         ]),
         "verification" => Ok(vec![
@@ -257,5 +258,23 @@ mod tests {
         let lb = rules.iter().find(|r| r.id == "loop-break").unwrap();
         assert_eq!(lb.allow_bypass_permissions, Some(false));
         assert!(preset_rules("nonexistent").is_err());
+    }
+
+    #[test]
+    fn every_safety_preset_rule_is_unbypassable() {
+        let rules = preset_rules("safety").unwrap();
+        let ids = [
+            "deny-destructive-shell",
+            "deny-env-read",
+            "deny-env-read-tool",
+            "deny-git-destructive",
+            "deny-force-push",
+            "dependency-review",
+        ];
+        assert_eq!(rules.len(), ids.len());
+        for id in ids {
+            let r = rules.iter().find(|r| r.id == id).unwrap();
+            assert_eq!(r.allow_bypass_permissions, Some(false), "rule `{id}`");
+        }
     }
 }
