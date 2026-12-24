@@ -177,7 +177,7 @@ pub fn merge_rules(base: Vec<Rule>, overlay: Vec<Rule>) -> Vec<Rule> {
 pub fn load_effective_config(cwd: &Path, home: &Path) -> Result<LoadedConfig, String> {
     let mut cfg = HarrietConfig::default();
     let mut sources = Vec::new();
-    let mut warnings = Vec::new();
+    let warnings = Vec::new();
 
     if let Ok(mode_env) = std::env::var("HARRIET_MODE") {
         if mode_env.trim().eq_ignore_ascii_case("observe") {
@@ -218,13 +218,7 @@ pub fn load_effective_config(cwd: &Path, home: &Path) -> Result<LoadedConfig, St
         }
     }
 
-    let preset_rules = match resolve_preset_rules(&cfg.extends) {
-        Ok(r) => r,
-        Err(e) => {
-            warnings.push(e);
-            Vec::new()
-        }
-    };
+    let preset_rules = resolve_preset_rules(&cfg.extends)?;
     let effective_rules = merge_rules(preset_rules, cfg.rules.clone())
         .into_iter()
         .filter(|r| r.enabled)

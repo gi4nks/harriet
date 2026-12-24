@@ -468,6 +468,40 @@ fn e2e_strict_schema_rejects_typos_and_post_compact_restores_open_state() {
     );
     assert!(fail_open.status.success());
     assert_eq!(stdout_str(&fail_open).trim(), "{}");
+
+    // Unknown preset must fail config resolution (fail-closed), while `on` still fails open
+    fs::write(
+        repo.path().join(".harriet.yaml"),
+        "version: 1\nextends:\n  - not-a-preset\n",
+    )
+    .unwrap();
+    for cmd in [
+        &["doctor"][..],
+        &["lint"][..],
+        &["rules"][..],
+        &["status"][..],
+    ] {
+        assert!(
+            !run_harriet(home.path(), repo.path(), cmd, None)
+                .status
+                .success(),
+            "{} should fail on unknown preset",
+            cmd[0]
+        );
+    }
+    let preset_fail_open = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "codex", "PreToolUse"],
+        Some(
+            r#"{"session_id":"s-bad-preset","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}"#,
+        ),
+    );
+    assert!(preset_fail_open.status.success());
+    assert_eq!(stdout_str(&preset_fail_open).trim(), "{}");
+    let err = String::from_utf8_lossy(&preset_fail_open.stderr);
+    assert!(err.contains("Unknown preset `not-a-preset`"));
+    assert!(err.contains("failing open"));
 }
 
 #[test]
@@ -667,9 +701,15 @@ fn e2e_repo_config_doctor_reports_active_preset_rules() {
         .and_then(|rest| rest.split_whitespace().next())
         .and_then(|count| count.parse::<usize>().ok())
         .expect("doctor should report an active rules count");
-    assert!(active_rules > 0, "doctor reported no active rules: {doc_out}");
+    assert!(
+        active_rules > 0,
+        "doctor reported no active rules: {doc_out}"
+    );
     assert!(doc_out.contains("0 lint issues"), "{doc_out}");
-    assert!(!doc_out.contains('!'), "unexpected config warning: {doc_out}");
+    assert!(
+        !doc_out.contains('!'),
+        "unexpected config warning: {doc_out}"
+    );
 
     let rules = run_harriet(home.path(), repo_root, &["rules"], None);
     assert!(rules.status.success());
