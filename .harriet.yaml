@@ -1,9 +1,9 @@
 version: 1
 mode: enforce
 extends:
-  - preset:safety
-  - preset:verification
-  - preset:spec-driven
+  - safety
+  - verification
+  - spec-driven
 
 paths:
   source:

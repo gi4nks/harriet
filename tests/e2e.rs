@@ -652,3 +652,28 @@ fn e2e_install_uninstall_explain_and_log_filters_prune() {
     assert!(pruned.status.success());
     assert!(stdout_str(&pruned).contains("Pruned 1"));
 }
+
+#[test]
+fn e2e_repo_config_doctor_reports_active_preset_rules() {
+    let home = tempdir().unwrap();
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+
+    let doc = run_harriet(home.path(), repo_root, &["doctor"], None);
+    assert!(doc.status.success());
+    let doc_out = stdout_str(&doc);
+    let active_rules = doc_out
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("rules:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|count| count.parse::<usize>().ok())
+        .expect("doctor should report an active rules count");
+    assert!(active_rules > 0, "doctor reported no active rules: {doc_out}");
+    assert!(doc_out.contains("0 lint issues"), "{doc_out}");
+    assert!(!doc_out.contains('!'), "unexpected config warning: {doc_out}");
+
+    let rules = run_harriet(home.path(), repo_root, &["rules"], None);
+    assert!(rules.status.success());
+    let rules_out = stdout_str(&rules);
+    assert!(rules_out.contains("deny-destructive-shell"), "{rules_out}");
+    assert!(rules_out.contains("loop-break"), "{rules_out}");
+}
