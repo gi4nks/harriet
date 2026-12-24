@@ -2,7 +2,8 @@ use crate::config::paths::{resolve_cache_dir, resolve_state_dir};
 use crate::config::schema::{load_effective_config, HarrietMode};
 use crate::core::facts::{collect_facts, invalidate_facts_cache};
 use crate::core::ledger::{
-    append_row, compile_open_state, ledger_file_path, now_iso_utc, read_all_rows, LedgerRecord,
+    append_row, compile_open_state, ledger_file_path, now_iso_utc, prune_ledger, read_recent_rows,
+    LedgerRecord,
 };
 use crate::core::policy::{
     evaluate_rules, nudge_facts_signature, MatchedAction, PolicyDecision, RuleAction,
@@ -43,7 +44,10 @@ pub fn process_event(
     let state_dir = resolve_state_dir(loaded.config.storage.state_dir.as_deref(), home);
     let cache_dir = resolve_cache_dir(loaded.config.storage.cache_dir.as_deref(), home);
     let ledger_path = ledger_file_path(&state_dir);
-    let rows = read_all_rows(&state_dir);
+    if loaded.config.limits.auto_prune_days > 0 {
+        let _ = prune_ledger(&state_dir, loaded.config.limits.auto_prune_days);
+    }
+    let rows = read_recent_rows(&state_dir, loaded.config.limits.ledger_scan_max_rows);
 
     // Restore open session state on SessionStart / PostCompact
     let ev_lower = ev.event.to_ascii_lowercase();

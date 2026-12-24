@@ -1,4 +1,4 @@
-use regex::Regex;
+use crate::core::facts::cached_regex;
 
 pub const DEFAULT_TEST_COMMAND_PATTERNS: &[&str] = &[
     r"\bcargo\s+(?:test|clippy)\b",
@@ -14,7 +14,7 @@ pub const DEFAULT_TEST_COMMAND_PATTERNS: &[&str] = &[
 
 pub fn is_test_command(cmd: &str, patterns: &[String]) -> bool {
     for pat in patterns {
-        if let Ok(re) = Regex::new(pat) {
+        if let Some(re) = cached_regex(pat) {
             if re.is_match(cmd) {
                 return true;
             }

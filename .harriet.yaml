@@ -21,7 +21,6 @@ detection:
   substantiveDiffLines: 20
 
 limits:
-  sameFailureLimit: 3
   maxContinuations: 1
   nudgeBudgetBytes: 500
   factsCacheTtlMs: 3000

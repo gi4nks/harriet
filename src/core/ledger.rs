@@ -87,6 +87,56 @@ pub fn read_all_rows(base_dir: &Path) -> Vec<LedgerRecord> {
     out
 }
 
+/// Return at most `max_rows` newest ledger rows in chronological order,
+/// scanning day shards from newest to oldest and stopping once the bound is hit.
+pub fn read_recent_rows(base_dir: &Path, max_rows: usize) -> Vec<LedgerRecord> {
+    if max_rows == 0 {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(base_dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<(u64, PathBuf)> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl"))
+        .map(|p| {
+            let day = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_prefix("day-"))
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            (day, p)
+        })
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    let mut recent: Vec<LedgerRecord> = Vec::new();
+    for (_, path) in files {
+        if recent.len() >= max_rows {
+            break;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in raw.lines().rev() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(record) = serde_json::from_str::<LedgerRecord>(trimmed) {
+                recent.push(record);
+                if recent.len() >= max_rows {
+                    break;
+                }
+            }
+        }
+    }
+    recent.reverse();
+    recent
+}
+
 pub fn prune_ledger(base_dir: &Path, keep_days: u64) -> Result<usize, String> {
     let Ok(entries) = fs::read_dir(base_dir) else {
         return Ok(0);
@@ -197,5 +247,50 @@ mod tests {
         assert_eq!(summary.blocks, 1);
         assert_eq!(summary.by_rule.get("deny-force-push"), Some(&1));
         assert!(compile_open_state(&rows, "s1", 500).contains("deny-force-push"));
+    }
+
+    fn make_record(ts: &str) -> LedgerRecord {
+        LedgerRecord {
+            ts: ts.into(),
+            host: "codex".into(),
+            session: "s1".into(),
+            event: "PostToolUse".into(),
+            rule_id: None,
+            band: "pass".into(),
+            action: "post_tool".into(),
+            bytes_injected: 0,
+            outcome: None,
+            signature: None,
+            tool: None,
+        }
+    }
+
+    #[test]
+    fn read_recent_rows_bounds_and_orders_chronologically_across_shards() {
+        let tmp = tempdir().unwrap();
+        for (day, stamps) in [
+            ("day-1", vec!["1", "2", "3"]),
+            ("day-2", vec!["4", "5", "6"]),
+            ("day-3", vec!["7", "8"]),
+        ] {
+            let path = tmp.path().join(format!("{}.jsonl", day));
+            for ts in stamps {
+                append_row(&path, &make_record(ts)).unwrap();
+            }
+        }
+
+        let recent = read_recent_rows(tmp.path(), 4);
+        assert_eq!(
+            recent.iter().map(|r| r.ts.as_str()).collect::<Vec<_>>(),
+            vec!["5", "6", "7", "8"]
+        );
+        assert_eq!(
+            read_recent_rows(tmp.path(), 100)
+                .iter()
+                .map(|r| r.ts.as_str())
+                .collect::<Vec<_>>(),
+            vec!["1", "2", "3", "4", "5", "6", "7", "8"]
+        );
+        assert!(read_recent_rows(tmp.path(), 0).is_empty());
     }
 }

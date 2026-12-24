@@ -1,8 +1,7 @@
 use crate::config::schema::{HarrietLimitsConfig, HarrietMode};
-use crate::core::facts::match_glob;
+use crate::core::facts::{cached_regex, match_glob};
 use crate::core::ledger::LedgerRecord;
 use crate::core::triage::{Band, TurnFacts};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -101,8 +100,8 @@ fn rule_matches(rule: &Rule, facts: &TurnFacts) -> bool {
     }
     if let Some(pat) = &w.arg_match {
         let hay = facts.args.as_deref().unwrap_or("");
-        match Regex::new(pat) {
-            Ok(re) if re.is_match(hay) => {}
+        match cached_regex(pat) {
+            Some(re) if re.is_match(hay) => {}
             _ => return false,
         }
     }
@@ -312,9 +311,7 @@ pub fn evaluate_rules(
                 &rule.then.rewrite_replace,
                 &facts.args,
             ) {
-                Regex::new(pat)
-                    .ok()
-                    .map(|re| re.replace_all(orig, rep.as_str()).to_string())
+                cached_regex(pat).map(|re| re.replace_all(orig, rep.as_str()).to_string())
             } else {
                 None
             }
@@ -366,7 +363,7 @@ pub fn explain_rule(rule: &Rule, facts: &TurnFacts) -> Vec<String> {
     }
     if let Some(pat) = &w.arg_match {
         let hay = facts.args.as_deref().unwrap_or("");
-        let ok = Regex::new(pat).is_ok_and(|re| re.is_match(hay));
+        let ok = cached_regex(pat).is_some_and(|re| re.is_match(hay));
         lines.push(format!("{} arg_match=/{}/ (args={:?})", mark(ok), pat, hay));
     }
     if let Some(glob) = &w.path_glob {
@@ -685,5 +682,96 @@ mod tests {
         assert_ne!(out, "café — ñ");
         // Byte 4 is mid-'é'; walking back lands on boundary 3 -> "caf".
         assert_eq!(out, "caf");
+    }
+
+    #[test]
+    fn repeated_evaluations_reuse_compiled_patterns() {
+        use crate::core::facts::{clear_regex_cache, regex_cache_contains, regex_cache_len};
+        use crate::core::test_commands::{is_test_command, DEFAULT_TEST_COMMAND_PATTERNS};
+
+        clear_regex_cache();
+        let arg_pat = r"cargo\s+test";
+        let rewrite_pat = r"\bcargo\b";
+        let rules = vec![Rule {
+            id: "cached-regex".into(),
+            enabled: true,
+            allow_bypass_permissions: None,
+            when: RuleWhen {
+                event: Some("PreToolUse".into()),
+                arg_match: Some(arg_pat.into()),
+                path_glob: Some("**".into()),
+                ..Default::default()
+            },
+            then: RuleThen {
+                action: RuleAction::GateRewrite,
+                rewrite_pattern: Some(rewrite_pat.into()),
+                rewrite_replace: Some("echo".into()),
+                ..Default::default()
+            },
+        }];
+        let facts = TurnFacts {
+            event: "PreToolUse".into(),
+            session: "s-cache".into(),
+            args: Some("cargo test".into()),
+            ..Default::default()
+        };
+        let limits = HarrietLimitsConfig::default();
+        let pats: Vec<String> = DEFAULT_TEST_COMMAND_PATTERNS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+
+        let d1 = evaluate_rules(&rules, &facts, &[], HarrietMode::Enforce, false, &limits);
+        assert_eq!(d1.actions.len(), 1);
+        assert_eq!(d1.actions[0].rewritten_args.as_deref(), Some("echo test"));
+
+        // Warm all four call sites, then assert no further compilation occurs.
+        assert!(explain_rule(&rules[0], &facts)
+            .iter()
+            .all(|line| line.starts_with('✓')));
+        assert!(is_test_command("cargo test", &pats));
+        assert!(match_glob("src/**", "src/main.rs"));
+        let len1 = regex_cache_len();
+
+        for _ in 0..5 {
+            let d = evaluate_rules(&rules, &facts, &[], HarrietMode::Enforce, false, &limits);
+            assert_eq!(d, d1);
+            assert!(explain_rule(&rules[0], &facts)
+                .iter()
+                .all(|line| line.starts_with('✓')));
+            assert!(is_test_command("cargo test", &pats));
+            assert!(match_glob("src/**", "src/main.rs"));
+            assert_eq!(regex_cache_len(), len1, "patterns were recompiled");
+        }
+        assert!(regex_cache_contains(arg_pat));
+        assert!(regex_cache_contains(rewrite_pat));
+
+        // Invalid patterns never match or rewrite and never enter the cache.
+        let bad_rules = vec![Rule {
+            id: "bad-regex".into(),
+            when: RuleWhen {
+                event: Some("PreToolUse".into()),
+                arg_match: Some("[".into()),
+                ..Default::default()
+            },
+            then: RuleThen {
+                action: RuleAction::GateRewrite,
+                rewrite_pattern: Some("[".into()),
+                rewrite_replace: Some("echo".into()),
+                ..Default::default()
+            },
+            ..rules[0].clone()
+        }];
+        let d_bad = evaluate_rules(
+            &bad_rules,
+            &facts,
+            &[],
+            HarrietMode::Enforce,
+            false,
+            &limits,
+        );
+        assert!(d_bad.actions.is_empty());
+        assert!(!regex_cache_contains("["));
+        assert_eq!(regex_cache_len(), len1);
     }
 }
