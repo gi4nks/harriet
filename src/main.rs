@@ -95,6 +95,9 @@ enum Commands {
         host: String,
         #[arg(long)]
         target: Option<PathBuf>,
+        /// Overwrite an existing non-Harriet shim
+        #[arg(long)]
+        force: bool,
     },
     /// Safely remove Harriet hooks from a coding agent host config
     Uninstall {
@@ -383,20 +386,22 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Commands::Install { host, target } => {
-            match install_host_hooks(&host, &cwd, &home, target.as_deref()) {
-                Ok(path) => println!(
-                    "{} Installed Harriet hooks for {} at {}",
-                    "✓".green().bold(),
-                    host.cyan(),
-                    path.display()
-                ),
-                Err(e) => {
-                    eprintln!("{}", e.red());
-                    std::process::exit(1);
-                }
+        Commands::Install {
+            host,
+            target,
+            force,
+        } => match install_host_hooks(&host, &cwd, &home, target.as_deref(), force) {
+            Ok(path) => println!(
+                "{} Installed Harriet hooks for {} at {}",
+                "✓".green().bold(),
+                host.cyan(),
+                path.display()
+            ),
+            Err(e) => {
+                eprintln!("{}", e.red());
+                std::process::exit(1);
             }
-        }
+        },
         Commands::Uninstall { host, target } => {
             match uninstall_host_hooks(&host, &cwd, &home, target.as_deref()) {
                 Ok(path) => println!(
