@@ -175,9 +175,14 @@ fn main() {
 
     match cmd {
         Commands::Version => {
-            let mode = match load_effective_config(&cwd, &home) {
-                Ok(l) if l.config.mode == HarrietMode::Observe => "observe",
-                _ => "enforce",
+            let loaded = load_effective_config(&cwd, &home).unwrap_or_else(|e| {
+                eprintln!("{}", e.red());
+                std::process::exit(1);
+            });
+            let mode = if loaded.config.mode == HarrietMode::Observe {
+                "observe"
+            } else {
+                "enforce"
             };
             println!(
                 "{} {}  {}",
@@ -415,43 +420,41 @@ fn main() {
                 }
             }
         }
-        Commands::Doctor => {
-            println!("{} v{}", "harriet".cyan().bold(), env!("CARGO_PKG_VERSION"));
-            match load_effective_config(&cwd, &home) {
-                Ok(l) => {
-                    let state_dir = resolve_state_dir(l.config.storage.state_dir.as_deref(), &home);
-                    let cache_dir = resolve_cache_dir(l.config.storage.cache_dir.as_deref(), &home);
-                    let issues = lint_rules(&l.effective_rules);
-                    println!("  mode:       {:?}", l.config.mode);
-                    println!(
-                        "  configs:    {}",
-                        if l.sources.is_empty() {
-                            "defaults only".dimmed().to_string()
-                        } else {
-                            l.sources
-                                .iter()
-                                .map(|p| p.display().to_string())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        }
-                    );
-                    println!(
-                        "  rules:      {} active ({} lint issues)",
-                        l.effective_rules.len(),
-                        issues.len()
-                    );
-                    println!("  stateDir:   {}", state_dir.display());
-                    println!("  cacheDir:   {}", cache_dir.display());
-                    for w in &l.warnings {
-                        println!("  {} warning: {}", "!".yellow().bold(), w);
+        Commands::Doctor => match load_effective_config(&cwd, &home) {
+            Ok(l) => {
+                println!("{} v{}", "harriet".cyan().bold(), env!("CARGO_PKG_VERSION"));
+                let state_dir = resolve_state_dir(l.config.storage.state_dir.as_deref(), &home);
+                let cache_dir = resolve_cache_dir(l.config.storage.cache_dir.as_deref(), &home);
+                let issues = lint_rules(&l.effective_rules);
+                println!("  mode:       {:?}", l.config.mode);
+                println!(
+                    "  configs:    {}",
+                    if l.sources.is_empty() {
+                        "defaults only".dimmed().to_string()
+                    } else {
+                        l.sources
+                            .iter()
+                            .map(|p| p.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     }
-                }
-                Err(e) => {
-                    eprintln!("  {} config error: {}", "✗".red().bold(), e);
-                    std::process::exit(1);
+                );
+                println!(
+                    "  rules:      {} active ({} lint issues)",
+                    l.effective_rules.len(),
+                    issues.len()
+                );
+                println!("  stateDir:   {}", state_dir.display());
+                println!("  cacheDir:   {}", cache_dir.display());
+                for w in &l.warnings {
+                    println!("  {} warning: {}", "!".yellow().bold(), w);
                 }
             }
-        }
+            Err(e) => {
+                eprintln!("  {} config error: {}", "✗".red().bold(), e);
+                std::process::exit(1);
+            }
+        },
         Commands::Rules => match load_effective_config(&cwd, &home) {
             Ok(l) => {
                 for r in &l.effective_rules {
@@ -497,9 +500,11 @@ fn main() {
             json,
             prune,
         } => {
-            let state_dir = load_effective_config(&cwd, &home)
-                .map(|l| resolve_state_dir(l.config.storage.state_dir.as_deref(), &home))
-                .unwrap_or_else(|_| resolve_state_dir(None, &home));
+            let loaded = load_effective_config(&cwd, &home).unwrap_or_else(|e| {
+                eprintln!("{}", e.red());
+                std::process::exit(1);
+            });
+            let state_dir = resolve_state_dir(loaded.config.storage.state_dir.as_deref(), &home);
             if let Some(days) = prune {
                 match prune_ledger(&state_dir, days) {
                     Ok(n) => println!("Pruned {} ledger files older than {} days.", n, days),
@@ -563,9 +568,11 @@ fn main() {
             }
         }
         Commands::Stats => {
-            let state_dir = load_effective_config(&cwd, &home)
-                .map(|l| resolve_state_dir(l.config.storage.state_dir.as_deref(), &home))
-                .unwrap_or_else(|_| resolve_state_dir(None, &home));
+            let loaded = load_effective_config(&cwd, &home).unwrap_or_else(|e| {
+                eprintln!("{}", e.red());
+                std::process::exit(1);
+            });
+            let state_dir = resolve_state_dir(loaded.config.storage.state_dir.as_deref(), &home);
             let rows = read_all_rows(&state_dir);
             let s = summarize_ledger(&rows);
             println!(

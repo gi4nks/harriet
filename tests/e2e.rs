@@ -513,14 +513,30 @@ fn e2e_strict_schema_rejects_typos_and_post_compact_restores_open_state() {
         &["lint"][..],
         &["rules"][..],
         &["status"][..],
+        &["log"][..],
+        &["stats"][..],
+        &["version"][..],
     ] {
+        let out = run_harriet(home.path(), repo.path(), cmd, None);
         assert!(
-            !run_harriet(home.path(), repo.path(), cmd, None)
-                .status
-                .success(),
+            !out.status.success(),
             "{} should fail on unknown preset",
             cmd[0]
         );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("Unknown preset `not-a-preset`"),
+            "{} stderr: {}",
+            cmd[0],
+            stderr
+        );
+        if !matches!(cmd[0], "doctor") {
+            assert!(
+                stdout_str(&out).is_empty(),
+                "{} should emit no stdout on config error",
+                cmd[0]
+            );
+        }
     }
     let preset_fail_open = run_harriet(
         home.path(),
@@ -627,6 +643,141 @@ rules:
     assert!(obs_rows
         .iter()
         .all(|r| r["rule_id"] != "open-state-restore"));
+
+    // gate_rewrite misconfigurations emit stderr diagnostics without changing stdout decisions.
+    let rw_home = tempdir().unwrap();
+    let rw_repo = tempdir().unwrap();
+    fs::write(
+        rw_repo.path().join(".harriet.yaml"),
+        r#"version: 1
+extends: []
+rules:
+  - id: rw-no-pattern
+    when: { tool: Bash, arg_match: "no-pattern" }
+    then: { action: gate_rewrite, reason: "no-pattern", rewrite_replace: "x" }
+  - id: rw-empty-pattern
+    when: { tool: Bash, arg_match: "empty-pattern" }
+    then: { action: gate_rewrite, reason: "empty-pattern", rewrite_pattern: "", rewrite_replace: "x" }
+  - id: rw-no-replace
+    when: { tool: Bash, arg_match: "no-replace" }
+    then: { action: gate_rewrite, reason: "no-replace", rewrite_pattern: "no-replace" }
+  - id: rw-empty-replace
+    when: { tool: Bash, arg_match: "empty-replace" }
+    then: { action: gate_rewrite, reason: "empty-replace", rewrite_pattern: "empty-replace", rewrite_replace: "" }
+  - id: rw-invalid-regex
+    when: { tool: Bash, arg_match: "invalid-regex" }
+    then: { action: gate_rewrite, reason: "invalid-regex", rewrite_pattern: "[broken", rewrite_replace: "x" }
+  - id: rw-no-args
+    when: { tool: Read }
+    then: { action: gate_rewrite, reason: "no-args", rewrite_pattern: "foo", rewrite_replace: "bar" }
+  - id: rw-ok
+    when: { tool: Bash, arg_match: "ok-rewrite" }
+    then: { action: gate_rewrite, reason: "ok-rewrite", rewrite_pattern: "ok-rewrite", rewrite_replace: "rewritten" }
+"#,
+    )
+    .unwrap();
+
+    for (stdin_data, expected_diagnostic) in [
+        (
+            r#"{"session_id":"rw","tool_name":"Bash","tool_input":{"command":"run no-pattern"}}"#,
+            "gate_rewrite rule `rw-no-pattern` has no rewrite_pattern",
+        ),
+        (
+            r#"{"session_id":"rw","tool_name":"Bash","tool_input":{"command":"run empty-pattern"}}"#,
+            "gate_rewrite rule `rw-empty-pattern` has no rewrite_pattern",
+        ),
+        (
+            r#"{"session_id":"rw","tool_name":"Bash","tool_input":{"command":"run no-replace"}}"#,
+            "gate_rewrite rule `rw-no-replace` has no rewrite_replace",
+        ),
+        (
+            r#"{"session_id":"rw","tool_name":"Bash","tool_input":{"command":"run empty-replace"}}"#,
+            "gate_rewrite rule `rw-empty-replace` has no rewrite_replace",
+        ),
+        (
+            r#"{"session_id":"rw","tool_name":"Bash","tool_input":{"command":"run invalid-regex"}}"#,
+            "gate_rewrite rule `rw-invalid-regex` has invalid rewrite_pattern `[broken`",
+        ),
+        (
+            r#"{"session_id":"rw","tool_name":"Read"}"#,
+            "gate_rewrite rule `rw-no-args` has no tool args",
+        ),
+    ] {
+        let out = run_harriet(
+            rw_home.path(),
+            rw_repo.path(),
+            &["on", "--host", "codex", "PreToolUse"],
+            Some(stdin_data),
+        );
+        assert!(out.status.success());
+        // stdout stays unchanged (no updatedInput); only stderr reveals the misconfiguration.
+        assert_eq!(stdout_str(&out).trim(), "{}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(expected_diagnostic), "stderr: {}", err);
+    }
+
+    let rw_ok = run_harriet(
+        rw_home.path(),
+        rw_repo.path(),
+        &["on", "--host", "codex", "PreToolUse"],
+        Some(r#"{"session_id":"rw","tool_name":"Bash","tool_input":{"command":"run ok-rewrite"}}"#),
+    );
+    let rw_ok_v: Value = serde_json::from_str(&stdout_str(&rw_ok)).unwrap();
+    assert_eq!(
+        rw_ok_v["hookSpecificOutput"]["updatedInput"]["command"],
+        "run rewritten"
+    );
+    assert!(!String::from_utf8_lossy(&rw_ok.stderr).contains("gate_rewrite rule"));
+
+    // Ledger append failures surface on stderr while stdout hooks keep failing open.
+    let append_home = tempdir().unwrap();
+    let append_repo = tempdir().unwrap();
+    let day = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 86_400;
+    fs::create_dir_all(
+        append_home
+            .path()
+            .join("ledger")
+            .join(format!("day-{}.jsonl", day)),
+    )
+    .unwrap();
+    for (event, stdin_data, expected_stdout) in [
+        (
+            "PreToolUse",
+            r#"{"session_id":"s-append","tool_name":"Bash","tool_input":{"command":"echo hi"}}"#,
+            "{}",
+        ),
+        (
+            "PreToolUse",
+            r#"{"session_id":"s-append","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}"#,
+            "deny",
+        ),
+        (
+            "PostToolUse",
+            r#"{"session_id":"s-append","tool_name":"Bash","tool_input":{"command":"echo hi"},"tool_response":{"exit_code":0}}"#,
+            "{}",
+        ),
+    ] {
+        let out = run_harriet(
+            append_home.path(),
+            append_repo.path(),
+            &["on", "--host", "codex", event],
+            Some(stdin_data),
+        );
+        assert!(out.status.success());
+        let out_str = stdout_str(&out);
+        if expected_stdout == "deny" {
+            let v: Value = serde_json::from_str(&out_str).unwrap();
+            assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+        } else {
+            assert_eq!(out_str.trim(), expected_stdout);
+        }
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("ledger append failed"), "stderr: {}", err);
+    }
 }
 
 #[test]

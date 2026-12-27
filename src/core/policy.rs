@@ -364,14 +364,42 @@ pub fn evaluate_rules(
         }
 
         let rewritten_args = if rule.then.action == RuleAction::GateRewrite {
-            if let (Some(pat), Some(rep), Some(orig)) = (
-                &rule.then.rewrite_pattern,
-                &rule.then.rewrite_replace,
-                &facts.args,
+            match (
+                rule.then.rewrite_pattern.as_deref(),
+                rule.then.rewrite_replace.as_deref(),
+                facts.args.as_deref(),
             ) {
-                cached_regex(pat).map(|re| re.replace_all(orig, rep.as_str()).to_string())
-            } else {
-                None
+                (None | Some(""), _, _) => {
+                    eprintln!(
+                        "harriet: gate_rewrite rule `{}` has no rewrite_pattern; skipping rewrite",
+                        rule.id
+                    );
+                    None
+                }
+                (_, None | Some(""), _) => {
+                    eprintln!(
+                        "harriet: gate_rewrite rule `{}` has no rewrite_replace; skipping rewrite",
+                        rule.id
+                    );
+                    None
+                }
+                (_, _, None) => {
+                    eprintln!(
+                        "harriet: gate_rewrite rule `{}` has no tool args; skipping rewrite",
+                        rule.id
+                    );
+                    None
+                }
+                (Some(pat), Some(rep), Some(orig)) => match cached_regex(pat) {
+                    Some(re) => Some(re.replace_all(orig, rep).to_string()),
+                    None => {
+                        eprintln!(
+                            "harriet: gate_rewrite rule `{}` has invalid rewrite_pattern `{}`; skipping rewrite",
+                            rule.id, pat
+                        );
+                        None
+                    }
+                },
             }
         } else {
             None
