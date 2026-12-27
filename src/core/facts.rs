@@ -266,6 +266,29 @@ pub fn git_diff_lines(cwd: &Path) -> usize {
     git_diff_lines_with_timeout(cwd, DEFAULT_GIT_TIMEOUT_MS)
 }
 
+fn collect_git_facts(cwd: &Path, git_timeout_ms: u64) -> (Vec<String>, usize) {
+    if git_timeout_ms == DEFAULT_GIT_TIMEOUT_MS {
+        (git_touched_files(cwd), git_diff_lines(cwd))
+    } else {
+        (
+            git_touched_files_with_timeout(cwd, git_timeout_ms),
+            git_diff_lines_with_timeout(cwd, git_timeout_ms),
+        )
+    }
+}
+
+fn cached_git_facts(cpath: &Path, ttl_ms: u64, ledger_len: usize) -> Option<(Vec<String>, usize)> {
+    let raw = fs::read_to_string(cpath).ok()?;
+    let cached = serde_json::from_str::<CachedGitFacts>(&raw).ok()?;
+    if cached.ledger_len == ledger_len
+        && now_ms().saturating_sub(cached.ts_ms) <= u128::from(ttl_ms)
+    {
+        Some((cached.touched_files, cached.diff_lines))
+    } else {
+        None
+    }
+}
+
 fn load_or_collect_git_facts(
     cwd: &Path,
     cache_dir: Option<&Path>,
@@ -273,35 +296,24 @@ fn load_or_collect_git_facts(
     ledger_len: usize,
     git_timeout_ms: u64,
 ) -> (Vec<String>, usize) {
-    let collected = if git_timeout_ms == DEFAULT_GIT_TIMEOUT_MS {
-        (git_touched_files(cwd), git_diff_lines(cwd))
-    } else {
-        (
-            git_touched_files_with_timeout(cwd, git_timeout_ms),
-            git_diff_lines_with_timeout(cwd, git_timeout_ms),
-        )
+    let Some(dir) = cache_dir else {
+        return collect_git_facts(cwd, git_timeout_ms);
     };
-    if let Some(dir) = cache_dir {
-        let cpath = cache_file_path(dir, cwd);
-        if let Ok(raw) = fs::read_to_string(&cpath) {
-            if let Ok(cached) = serde_json::from_str::<CachedGitFacts>(&raw) {
-                if cached.ledger_len == ledger_len
-                    && now_ms().saturating_sub(cached.ts_ms) <= u128::from(ttl_ms)
-                {
-                    return (cached.touched_files, cached.diff_lines);
-                }
-            }
-        }
-        let entry = CachedGitFacts {
-            ts_ms: now_ms(),
-            ledger_len,
-            touched_files: collected.0.clone(),
-            diff_lines: collected.1,
-        };
-        if fs::create_dir_all(dir).is_ok() {
-            if let Ok(encoded) = serde_json::to_string(&entry) {
-                let _ = fs::write(&cpath, encoded);
-            }
+    let cpath = cache_file_path(dir, cwd);
+    // Check TTL and ledger length before spawning Git subprocesses.
+    if let Some(cached) = cached_git_facts(&cpath, ttl_ms, ledger_len) {
+        return cached;
+    }
+    let collected = collect_git_facts(cwd, git_timeout_ms);
+    let entry = CachedGitFacts {
+        ts_ms: now_ms(),
+        ledger_len,
+        touched_files: collected.0.clone(),
+        diff_lines: collected.1,
+    };
+    if fs::create_dir_all(dir).is_ok() {
+        if let Ok(encoded) = serde_json::to_string(&entry) {
+            let _ = fs::write(&cpath, encoded);
         }
     }
     collected
@@ -460,6 +472,46 @@ mod tests {
 
         invalidate_facts_cache(&cache, tmp.path());
         assert!(!cache_file_path(&cache, tmp.path()).exists());
+    }
+
+    #[test]
+    fn git_facts_cache_hit_skips_collection_and_miss_refreshes_entry() {
+        let tmp = tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let cpath = cache_file_path(&cache, tmp.path());
+        let sentinel = CachedGitFacts {
+            ts_ms: now_ms(),
+            ledger_len: 2,
+            touched_files: vec!["src/cached.rs".to_string()],
+            diff_lines: 42,
+        };
+        fs::write(&cpath, serde_json::to_string(&sentinel).unwrap()).unwrap();
+
+        // Valid TTL + matching ledger_len returns cached facts without spawning Git.
+        let (files, lines) = load_or_collect_git_facts(tmp.path(), Some(&cache), 5000, 2, 1000);
+        assert_eq!(files, sentinel.touched_files);
+        assert_eq!(lines, sentinel.diff_lines);
+
+        // Ledger changed: collect fresh facts and refresh the cache entry.
+        let (files, lines) = load_or_collect_git_facts(tmp.path(), Some(&cache), 5000, 3, 1000);
+        assert!(files.is_empty());
+        assert_eq!(lines, 0);
+        let refreshed: CachedGitFacts =
+            serde_json::from_str(&fs::read_to_string(&cpath).unwrap()).unwrap();
+        assert_eq!(refreshed.ledger_len, 3);
+
+        // Expired TTL: collect fresh facts again.
+        let expired = CachedGitFacts {
+            ts_ms: now_ms().saturating_sub(6000),
+            ledger_len: 3,
+            touched_files: vec!["src/stale.rs".to_string()],
+            diff_lines: 99,
+        };
+        fs::write(&cpath, serde_json::to_string(&expired).unwrap()).unwrap();
+        let (files, lines) = load_or_collect_git_facts(tmp.path(), Some(&cache), 5000, 3, 1000);
+        assert!(files.is_empty());
+        assert_eq!(lines, 0);
     }
 
     #[test]
