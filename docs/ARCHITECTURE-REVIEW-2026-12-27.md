@@ -241,6 +241,11 @@ Severity-ordered findings from the shipped source (`24c7107` baseline, working t
 | **I4** | Medium-High | First-match-wins config layering, silent `HARRIET_MODE` fallthrough, dead `warnings` channel, and `ADR-0002`/`ADR-0010` drift | `src/config/paths.rs:30-75`, `src/config/schema.rs:173-229`, `src/main.rs:178-181,500-502,566-568` | Low–Medium |
 | **I5** | Medium-High | Glob matcher syntax is narrow, `path_glob` matches raw `facts.args` instead of normalized file paths, and regex cache wholesale-clears/leaks | `src/core/facts.rs:16-18,26-39,109-146`, `src/core/policy.rs:125-129`, `src/config/schema.rs:30-34` | Low–Medium |
 | **I6** | Medium-High | Ledger writes are unlocked/unsigned, corrupt lines are silently dropped, offline reads are unbounded, and hot-path pruning is destructive | `src/core/ledger.rs:43-172`, `src/runtime/host_runtime.rs:47-50`, `SECURITY.md:14-15` | Low–Medium |
+| **I7** | Medium | Installer follows symlinks, does not fsync parent directories, and deletes the whole `antigravity` `harriet` key on uninstall | `src/installer.rs:20-57,136-138,142-150,239-264`, `tests/e2e.rs:716-830` | Low–Medium |
+| **I8** | Medium | ADR-0012 performance boundaries leave unbounded CLI reads, regex cache churn/leak, hot-path prune scans, and Git forks on cache hits | `docs/adr/0012-harriet-performance-boundaries.md:13-22`, `src/core/facts.rs:16-39,269-294`, `src/core/ledger.rs:81-135,148-172`, `src/main.rs:282,335-337,503,550,569`, `docs/examples/harriet.full.yaml:38-46` | Low |
+| **I9** | Medium | Observability relies on unstructured `eprintln!` diagnostics; ledger append errors, Git stderr, malformed rules, and config warnings are silently dropped | `src/main.rs:246-260,447-448`, `src/runtime/host_runtime.rs:191,233`, `src/core/facts.rs:59,96-101`, `src/config/schema.rs:176,227`, `tests/e2e.rs:1017-1019` | Low–Medium |
+| **I10** | Low–Medium | E2E suite has partial env hermeticity and coverage gaps in ADR-0012 limits, installer edge cases, ledger corruption, and negative CLI paths | `tests/e2e.rs:12-33,40-78,234-276,689-714,1017-1026`, `src/core/rule_test.rs:78`, `src/core/lint.rs:56-75` | Low–Medium |
+| **I11** | Low | Documentation drift across handbook, examples, full config template, historical spec, and empty `[Unreleased]` changelog | `docs/handbook.md:1,16-30,47-49`, `docs/examples/codex-hooks.json:4-29`, `docs/examples/harriet.full.yaml:33-46`, `docs/specs/2026-12-24-05-complete-explainability-ledger-versionin.md:25,33`, `CHANGELOG.md:6-8` | Low |
 
 ### Critical / High
 
@@ -332,3 +337,74 @@ Severity-ordered findings from the shipped source (`24c7107` baseline, working t
 **Effort `[inference]`.** Low for serialized single `write_all` of the pre-encoded line and emitting a stderr diagnostic on skipped lines; Medium for flock-based locking and integrity chaining.
 
 **Trade-off `[inference]`.** Cross-process locking needs `flock` (Unix-only) or an extra dependency, conflicting with the 7-crate minimal footprint (`Cargo.toml:7-14`); making corrupt lines fail-closed would reverse ADR-0004's crash-tolerance decision (`:22`), and retaining pruned shards trades disk growth for auditability.
+
+### Medium / Low
+
+### I7 (Medium) — Installer follows symlinks, skips parent-dir fsync, and removes the whole `antigravity` `harriet` key on uninstall
+
+**VERIFIED facts.**
+- `src/installer.rs:20-57`: `write_atomic` writes a sibling `.{name}.{pid}.{seq}.tmp`, calls `file.sync_all()` (`:42-44`) and `fs::rename(&tmp, target)` (`:46`), then cleans up on error (`:53-55`). `install_host_hooks` creates parent dirs with `fs::create_dir_all(parent)` (`:136-138`) but never fsyncs the parent directory.
+- `src/installer.rs:142-150` (`opencode`/`pi` shim guard) uses `target.is_file()` and `fs::read_to_string(&target)`, both of which follow symlinks; `write_atomic` then renames over the symlink path itself rather than its target. `src/installer.rs:239-241` (`uninstall_host_hooks`) uses `!target.exists()`, so a dangling symlink is treated as an absent target and silently returns `Ok`; `:245-253` removes shims with plain `fs::remove_file`, not the atomic path.
+- `src/installer.rs:255-264`: `antigravity` uninstall does `obj.remove("harriet")` unconditionally, discarding any user-authored keys nested under `"harriet"` rather than ownership-scoped entries; `:166-185` likewise inserts a top-level `"harriet"` object with three events (`PreToolUse`, `PostToolUse`, `Stop`), whereas `claude-code`/`codex` merge into `hooks` with six events (`:187-224`).
+- `src/installer.rs:284-405`: five unit tests cover hook preservation, foreign-shim refusal/`--force`, substring false positives, idempotency, and absence of `.tmp` leftovers; none exercises symlinked targets, dangling symlinks, parent-dir durability, or malformed host JSON. `tests/e2e.rs:716-830` mirrors these via the CLI only for `codex`/`opencode`.
+
+**Verified impact.** A symlinked host config (e.g. dotfiles-managed `~/.codex/hooks.json`) is silently replaced by a regular file on install, breaking the user's symlink indirection, and a crash immediately after `fs::rename` can lose the directory entry despite `sync_all` on the temp file. **[INFERRED]** `antigravity` uninstall can destroy unrelated user data under the `"harriet"` key, and a foreign `"harriet"` object is overwritten without a marker check. ADR-0005 claims atomic, ownership-scoped installation; these cases are outside its tested scope.
+
+**Effort `[inference]`.** Low–Medium — detect symlinks with `symlink_metadata` and either write through to the resolved target or refuse with a diagnostic; fsync parent dir after rename; scope `antigravity` removal to recognized `harriet_hook_entry` commands.
+
+**Trade-off `[inference]`.** Following symlinks preserves dotfile setups but risks writing outside the intended host directory; refusing symlinks is safer yet breaks legitimate managed-dotfile users. Parent-dir fsync and ownership-scoped `antigravity` uninstall add platform-specific code (`unix` fsync on directories) and a stricter ownership contract.
+
+### I8 (Medium) — ADR-0012 performance boundaries leave unbounded CLI reads, regex cache churn/leak, hot-path prune scans, and Git forks on cache hits
+
+**VERIFIED facts.**
+- `docs/adr/0012-harriet-performance-boundaries.md:13-22` records four deliberate boundaries: bounded per-event ledger scan (`ledger_scan_max_rows`, default 5000) plus optional `auto_prune_days`, eventual Git fact consistency under TTL/ledger-length invalidation, cached compiled regexes capped at 512, and command-only `gate_rewrite` `updatedInput`. Defaults live in `src/config/schema.rs:66-85`.
+- `src/core/facts.rs:16-18,26-39`: `cached_regex` stores patterns in a `thread_local!` `RefCell<HashMap>` with `Box::leak` (`:27-29`) and calls `cache.clear()` wholesale when `MAX_REGEX_CACHE_ENTRIES = 512` is reached (`:32-34`); compiled `Regex` values are never dropped individually until process exit.
+- `src/core/ledger.rs:81-96,100-135,148-172`: `read_all_rows` loads every `day-*.jsonl` shard fully into memory and is used by `eval` (`src/main.rs:282`), `explain` (`:335-337`), `log` (`:503`), `status` (`:550`), and `stats` (`:569`), while `read_recent_rows` bounds only `process_event` (`src/runtime/host_runtime.rs:47-50`); `prune_ledger` scans the whole state dir on each event when `auto_prune_days > 0`.
+- `src/core/facts.rs:269-294`: `load_or_collect_git_facts` spawns both bounded Git subprocesses *before* checking `facts-<6 hex>.json`, so TTL hits still incur two Git forks (cross-referenced in I3). `docs/examples/harriet.full.yaml:38-46` lists `limits` but omits the ADR-0012 keys `ledgerScanMaxRows` and `autoPruneDays`.
+
+**Verified impact.** Long-lived agent sessions with large ledgers can make offline CLI inspection linear in total history, and a pattern burst > 512 triggers a full regex recompilation storm; enabling `autoPruneDays` adds a directory scan per hook event. **[INFERRED]** Because these are documented, intentional trade-offs (ADR-0012), the actionable defects are the missing config-template keys and the unaddressed Git fork cost, not the bounded scan itself.
+
+**Effort `[inference]`.** Low — add `ledgerScanMaxRows`/`autoPruneDays` to `docs/examples/harriet.full.yaml`, reorder the facts cache lookup (per I3), and optionally replace `cache.clear()` with LRU eviction or a bounded dropped-entry policy.
+
+**Trade-off `[inference]`.** LRU eviction adds state and complexity to `cached_regex` for a path with ≤ 512 distinct patterns in typical configs; serving cached Git facts before collection increases staleness within `factsCacheTtlMs`, which ADR-0012 already accepts but which changes fact-derivation tests.
+
+### I9 (Medium) — Error propagation and observability depend on unstructured stderr diagnostics and silently swallowed failures
+
+**VERIFIED facts.**
+- `src/main.rs:246-260`: `harriet on` reports unknown hosts and `process_event` errors only via `eprintln!("harriet: {} (failing open)", err)`; there is no `--verbose`, log level, or structured diagnostic format anywhere in `src/main.rs:25-138`.
+- `src/runtime/host_runtime.rs:191,233`: every `append_row` result is discarded with `let _ = append_row(...)` (also in the `SessionStart`/`PostCompact` and `PostToolUse` branches at `:86-105,137-155`), so a full disk or unwritable `HARRIET_STATE_DIR` produces no diagnostic while `process_event` still returns `Ok(decision)`.
+- `src/core/facts.rs:59,96-101`: `run_git_bounded` sets `stderr: Stdio::null()` and emits only an `eprintln!` diagnostic on timeout/non-zero exit before degrading to empty facts; `src/core/ledger.rs:73-77,119-125` silently skips malformed ledger lines (I6); `src/core/policy.rs:366-385` silently produces `rewritten_args: None` for invalid/missing rewrite fields (I2).
+- `src/config/schema.rs:176,227`: `LoadedConfig.warnings` is always empty, so `doctor`'s warnings display (`src/main.rs:447-448`) never fires; `tests/e2e.rs:1017-1019` asserts `!doc_out.contains('!')`. `src/main.rs:178-181,500-502,566-568` swallow config errors in `version`/`log`/`stats` (I4).
+
+**Verified impact.** Operators have no supported way to observe why guardrails are inactive, why facts look empty, or why audit rows are missing: failures are split across unstructured stderr lines and silent `let _ =` drops, while fail-open hook output stays `{}`. **[INFERRED]** The lack of diagnostics magnifies I1 (config errors disabling safety), I2 (silent rewrite no-ops), and I6 (silent corrupt-line loss).
+
+**Effort `[inference]`.** Low–Medium — introduce a single diagnostic helper with optional `HARRIET_LOG_LEVEL`/`--verbose`, surface `append_row` and skipped-line failures on stderr, and populate `LoadedConfig.warnings` for shadowed configs/invalid `HARRIET_MODE`.
+
+**Trade-off `[inference]`.** Diagnostics must never pollute `stdout` on `harriet on` (ADR-0003) and must stay cheap for a ~2–4 ms hook, so structured logging should be stderr-only and disabled by default; making ledger append failures fatal would break fail-open hooks.
+
+### I10 (Low–Medium) — E2E suite has partial env hermeticity and coverage gaps for ADR-0012 limits, installer edge cases, ledger corruption, and negative CLI paths
+
+**VERIFIED facts.**
+- `tests/e2e.rs:12-33`: `run_harriet` isolates `HOME`, `HARRIET_STATE_DIR`, `HARRIET_CACHE_DIR`, and `NO_COLOR`, but does **not** remove inherited `HARRIET_CONFIG`, `HARRIET_CONFIG_DIR`, `HARRIET_HOME`, `HARRIET_MODE`, or `XDG_*` variables, so host-environment overrides can leak into tests. Only the `HARRIET_MODE=observe` case sets that variable explicitly (`tests/e2e.rs:148-160`).
+- `tests/e2e.rs:40,80,129,172,235,278,325,357,447,633,717,998`: 12 test functions in one 1,026-LOC file. `tests/e2e.rs:234-276` checks all five hosts for block/pass only; `:674-687` tests `gate_rewrite` on `claude-code` + `Bash` only; `:689-714` tests the all-passing `.harriet-tests.yaml` (3 cases) with no `expect_band`/`expect_rule`/`expect_rewrite` failure assertion; `:40-78` runs `lint`/`doctor` on the valid repo config with no lint-error exit test.
+- No E2E test exercises `limits.gitTimeoutMs`, `ledgerScanMaxRows`, `autoPruneDays`, `factsCacheTtlMs` hot-path behavior (unit tests only at `src/core/facts.rs:499-502`, `src/core/policy.rs:477,649`, `src/core/ledger.rs`), symlinked installer targets, concurrent ledger appends, corrupt ledger lines beyond empty `day-1.jsonl` (`tests/e2e.rs:990-995`), or unknown `HARRIET_MODE`/shadowed config candidates. `src/core/rule_test.rs:78` passes `&[]` as the ledger, so declarative suites cannot assert stateful dedup or `same_failure_count` rules (also noted in §2.4 ADR-0007).
+
+**Verified impact.** Current regression protection covers the primary happy paths and safety invariants, but configuration/limit regressions and negative CLI outcomes can land without failing `make check`. **[INFERRED]** Leaked ambient env vars can make E2E results machine-dependent, particularly in CI runners with Harriet config installed globally.
+
+**Effort `[inference]`.** Low–Medium — clear the `HARRIET_*`/`XDG_*` env set in `run_harriet`, split `tests/e2e.rs` by concern, add table-driven negative cases for `test`/`lint`/`doctor`, and add targeted E2E fixtures for ADR-0012 limits and symlink/foreign-shim installer paths.
+
+**Trade-off `[inference]`.** More E2E processes increase `cargo test` runtime (each test spawns the binary repeatedly) and fixture maintenance; extending `RuleTestCase` with ledger rows would strengthen declarative suite coverage but changes the ADR-0007 schema.
+
+### I11 (Low) — Documentation drift across handbook, examples, full config template, historical spec, and empty `[Unreleased]` changelog
+
+**VERIFIED facts.**
+- `docs/handbook.md:1` states Harriet is distributed "with zero runtime dependencies", while `Cargo.toml:7-14` declares 7 direct runtime crates (`clap`, `owo-colors`, `regex`, `serde`, `serde_json`, `serde_yaml`, `sha2`); `docs/handbook.md:26` describes `path_glob` as a matcher for `Edit`/`Write` file paths, whereas `src/core/policy.rs:125-129` matches raw `facts.args` (I5); `docs/handbook.md:28-30` describes the Git TTL cache without noting that `load_or_collect_git_facts` runs Git first (`src/core/facts.rs:276-294`, I3); `docs/handbook.md:47-49` says install "idempotently merge[s] Harriet hook entries into the host's JSON config", while `antigravity` installs a separate top-level `"harriet"` key (`src/installer.rs:166-185`).
+- `docs/examples/codex-hooks.json:4-29` uses short event aliases (`harriet on session_start`, `pre_bash`, `pre_edit`, `post_bash`, `post_edit`, `stop`) and matchers that differ from the six-hook installer output (`src/installer.rs:206-221`); `docs/examples/claude-code-hooks.json` and `docs/examples/antigravity-hooks.json` likewise show different hook sets (§3.7). `docs/examples/harriet.full.yaml:33-46` omits the ADR-0012 limits `ledgerScanMaxRows` and `autoPruneDays`, and its `detection.testCommands` list (`:33-36`) differs from `DEFAULT_TEST_COMMAND_PATTERNS` (`src/core/test_commands.rs:3-13`).
+- `docs/specs/2026-12-24-05-complete-explainability-ledger-versionin.md:25` states that `docs/handbook.md` and `README.md` "match code" (the T4 completion claim), while `docs/specs/2026-12-24-05-complete-explainability-ledger-versionin.md:33` embeds a verbatim `PROGRESS.md` snapshot duplicating the goal and all five task descriptions; the spec is a completed historical artifact and read-only per §1.1.
+- `CHANGELOG.md:6` keeps `## [Unreleased]` empty while `CHANGELOG.md:8-47` records `[1.0.1]` as an auto-generated flow commit log (20 bullet lines) rather than user-facing semantic release notes.
+
+**Verified impact.** Users copying examples or relying on the handbook can build configs or hooks that diverge from the installed contract, and "zero runtime dependencies" plus cache wording overstate performance/simplicity. **[INFERRED]** These are documentation maintenance issues rather than runtime defects; the historical spec drift is informative but should not be rewritten during this read-only review.
+
+**Effort `[inference]`.** Low — fix handbook wording (`7 crates`, `path_glob` semantics, cache order, `antigravity` key), add the two ADR-0012 limits to `docs/examples/harriet.full.yaml`, label `docs/examples/*-hooks.json` as illustrative rather than installer-generated, and add a short curated summary above the `[1.0.1]` commit log.
+
+**Trade-off `[inference]`.** Aligning every example with the installer reduces illustrative variety for alternative host layouts; editing historical specs would violate the read-only constraint of this review and distort the audit trail, so documentation fixes should target current docs only.
