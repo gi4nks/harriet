@@ -1,5 +1,5 @@
 use crate::config::paths::{resolve_cache_dir, resolve_state_dir};
-use crate::config::schema::{load_effective_config, HarrietMode};
+use crate::config::schema::{diagnose, load_effective_config, HarrietMode, LogLevel};
 use crate::core::facts::{collect_facts, invalidate_facts_cache};
 use crate::core::ledger::{
     append_row, compile_open_state, default_schema_version, ledger_file_path, now_iso_utc,
@@ -38,8 +38,9 @@ fn failure_signature(cmd: Option<&str>, stderr: Option<&str>) -> Option<String> 
 /// Surface ledger write failures on stderr without failing closed or touching stdout.
 fn log_append_result(path: &Path, result: Result<(), String>) {
     if let Err(e) = result {
-        eprintln!(
-            "harriet: ledger append failed ({}): {} (continuing)",
+        diagnose!(
+            LogLevel::Error,
+            "ledger append failed ({}): {} (continuing)",
             path.display(),
             e
         );

@@ -10,6 +10,16 @@ fn harriet_bin() -> &'static str {
 }
 
 fn run_harriet(home: &Path, cwd: &Path, args: &[&str], stdin_data: Option<&str>) -> Output {
+    run_harriet_with_env(home, cwd, args, stdin_data, &[])
+}
+
+fn run_harriet_with_env(
+    home: &Path,
+    cwd: &Path,
+    args: &[&str],
+    stdin_data: Option<&str>,
+    extra_env: &[(&str, &str)],
+) -> Output {
     let mut cmd = Command::new(harriet_bin());
     cmd.args(args)
         .current_dir(cwd)
@@ -19,6 +29,9 @@ fn run_harriet(home: &Path, cwd: &Path, args: &[&str], stdin_data: Option<&str>)
         .env("NO_COLOR", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (key, value) in extra_env {
+        cmd.env(key, value);
+    }
     if stdin_data.is_some() {
         cmd.stdin(Stdio::piped());
     } else {
@@ -1306,4 +1319,137 @@ fn e2e_doctor_reports_shadowed_config_candidates() {
     let rules_out = stdout_str(&rules);
     assert!(rules_out.contains("selected-rule"), "{rules_out}");
     assert!(!rules_out.contains("shadowed-rule"), "{rules_out}");
+}
+
+#[test]
+fn e2e_log_level_filters_stderr_diagnostics_and_keeps_stdout_clean() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+    // Keep git fact collection quiet so only diagnostic-level output appears on stderr.
+    assert!(Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(repo.path())
+        .output()
+        .unwrap()
+        .status
+        .success());
+    fs::write(
+        repo.path().join(".harriet.yaml"),
+        r#"version: 1
+extends: []
+rules:
+  - id: rw-missing-pattern
+    when: { tool: Bash, arg_match: "warn-case" }
+    then: { action: gate_rewrite, reason: "warn-case", rewrite_replace: "x" }
+  - id: deny-dangerous
+    when: { tool: Bash, arg_match: "rm -rf" }
+    then: { action: gate_deny, reason: "blocked" }
+"#,
+    )
+    .unwrap();
+
+    let warn_payload =
+        r#"{"session_id":"log-1","tool_name":"Bash","tool_input":{"command":"run warn-case"}}"#;
+    let warn_expected =
+        "harriet [warn]: gate_rewrite rule `rw-missing-pattern` has no rewrite_pattern";
+
+    for (level, expect_warn) in [
+        ("off", false),
+        ("error", false),
+        ("warn", true),
+        ("info", true),
+        ("debug", true),
+        ("bogus", true), // invalid falls back to default `warn`
+    ] {
+        let out = run_harriet_with_env(
+            home.path(),
+            repo.path(),
+            &["on", "--host", "codex", "PreToolUse"],
+            Some(warn_payload),
+            &[("HARRIET_LOG_LEVEL", level)],
+        );
+        assert!(out.status.success());
+        assert_eq!(stdout_str(&out).trim(), "{}", "level={level}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        if expect_warn {
+            assert!(err.contains(warn_expected), "level={level} stderr={err}");
+        } else {
+            assert!(err.is_empty(), "level={level} unexpected stderr={err}");
+        }
+    }
+
+    // Policy decisions are unaffected by log level; debug exposes git-fact degradation only.
+    for (level, expect_debug) in [
+        ("off", false),
+        ("error", false),
+        ("warn", false),
+        ("debug", true),
+    ] {
+        let out = run_harriet_with_env(
+            home.path(),
+            repo.path(),
+            &["on", "--host", "codex", "PreToolUse"],
+            Some(
+                r#"{"session_id":"log-1","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}"#,
+            ),
+            &[("HARRIET_LOG_LEVEL", level)],
+        );
+        assert!(out.status.success());
+        let v: Value = serde_json::from_str(&stdout_str(&out)).unwrap();
+        assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+        let err = String::from_utf8_lossy(&out.stderr);
+        if expect_debug {
+            assert!(
+                err.contains("harriet [debug]:"),
+                "level={level} stderr={err}"
+            );
+        } else {
+            assert!(err.is_empty(), "level={level} unexpected stderr={err}");
+        }
+    }
+
+    // Unknown HARRIET_MODE still fails open with `{}` and no stdout contamination.
+    for (level, expect_error) in [("off", false), ("error", true)] {
+        let out = run_harriet_with_env(
+            home.path(),
+            repo.path(),
+            &["on", "--host", "codex", "PreToolUse"],
+            Some(warn_payload),
+            &[("HARRIET_LOG_LEVEL", level), ("HARRIET_MODE", "bogus")],
+        );
+        assert!(out.status.success());
+        assert_eq!(stdout_str(&out).trim(), "{}", "level={level}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        if expect_error {
+            assert!(
+                err.contains("Unknown HARRIET_MODE `bogus` (valid: enforce, observe)"),
+                "level={level} stderr={err}"
+            );
+        } else {
+            assert!(err.is_empty(), "level={level} unexpected stderr={err}");
+        }
+    }
+
+    // Unknown host emits an error-level diagnostic while keeping stdout `{}`.
+    let off_host = run_harriet_with_env(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "bogus", "PreToolUse"],
+        Some(warn_payload),
+        &[("HARRIET_LOG_LEVEL", "off")],
+    );
+    assert!(off_host.status.success());
+    assert_eq!(stdout_str(&off_host).trim(), "{}");
+    assert!(off_host.stderr.is_empty());
+    let error_host = run_harriet_with_env(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "bogus", "PreToolUse"],
+        Some(warn_payload),
+        &[("HARRIET_LOG_LEVEL", "error")],
+    );
+    assert!(error_host.status.success());
+    assert_eq!(stdout_str(&error_host).trim(), "{}");
+    assert!(String::from_utf8_lossy(&error_host.stderr)
+        .contains("harriet [error]: unknown host `bogus` (failing open)"));
 }

@@ -7,7 +7,7 @@ use adapters::{is_valid_host, parse_host_payload, serialize_canonical, serialize
 use clap::{Parser, Subcommand};
 use config::paths::{home_dir, resolve_cache_dir, resolve_state_dir};
 use config::presets::ALL_PRESETS;
-use config::schema::{load_effective_config, HarrietConfig, HarrietMode};
+use config::schema::{diagnose, load_effective_config, HarrietConfig, HarrietMode, LogLevel};
 use core::facts::collect_facts;
 use core::ledger::{compile_open_state, prune_ledger, read_all_rows, summarize_ledger};
 use core::lint::lint_rules;
@@ -176,7 +176,7 @@ fn main() {
     match cmd {
         Commands::Version => {
             let loaded = load_effective_config(&cwd, &home).unwrap_or_else(|e| {
-                eprintln!("{}", e.red());
+                diagnose!(LogLevel::Error, "{}", e.red());
                 std::process::exit(1);
             });
             let mode = if loaded.config.mode == HarrietMode::Observe {
@@ -199,7 +199,8 @@ fn main() {
             force,
         } => {
             if !is_valid_host(&host) {
-                eprintln!(
+                diagnose!(
+                    LogLevel::Error,
                     "Unknown host `{}`. Valid: codex, claude-code, antigravity, opencode, pi",
                     host
                 );
@@ -213,7 +214,12 @@ fn main() {
                 .collect();
             for p in &ext_list {
                 if !ALL_PRESETS.contains(&p.as_str()) {
-                    eprintln!("Unknown preset `{}`. Valid: {}", p, ALL_PRESETS.join(", "));
+                    diagnose!(
+                        LogLevel::Error,
+                        "Unknown preset `{}`. Valid: {}",
+                        p,
+                        ALL_PRESETS.join(", ")
+                    );
                     std::process::exit(1);
                 }
             }
@@ -229,7 +235,8 @@ fn main() {
             };
             let out_path = target_dir.join(filename);
             if out_path.exists() && !force {
-                eprintln!(
+                diagnose!(
+                    LogLevel::Error,
                     "{} already exists (use --force to overwrite).",
                     out_path.display()
                 );
@@ -249,7 +256,7 @@ fn main() {
         Commands::On { event, host } => {
             let raw = read_stdin_if_piped();
             if !is_valid_host(&host) {
-                eprintln!("harriet: unknown host `{}` (failing open)", host);
+                diagnose!(LogLevel::Error, "unknown host `{}` (failing open)", host);
                 println!("{{}}");
                 return;
             }
@@ -260,7 +267,7 @@ fn main() {
                     println!("{}", out);
                 }
                 Err(e) => {
-                    eprintln!("harriet: {} (failing open)", e);
+                    diagnose!(LogLevel::Error, "{} (failing open)", e);
                     println!("{{}}");
                 }
             }
@@ -278,7 +285,7 @@ fn main() {
             let loaded = match load_effective_config(&cwd, &home) {
                 Ok(l) => l,
                 Err(e) => {
-                    eprintln!("harriet eval config error: {}", e);
+                    diagnose!(LogLevel::Error, "eval config error: {}", e);
                     std::process::exit(1);
                 }
             };
@@ -330,11 +337,11 @@ fn main() {
             prompt,
         } => {
             let loaded = load_effective_config(&cwd, &home).unwrap_or_else(|e| {
-                eprintln!("{}", e.red());
+                diagnose!(LogLevel::Error, "{}", e.red());
                 std::process::exit(1);
             });
             let Some(rule) = loaded.effective_rules.iter().find(|r| r.id == rule_id) else {
-                eprintln!("Rule `{}` not found.", rule_id);
+                diagnose!(LogLevel::Error, "Rule `{}` not found.", rule_id);
                 std::process::exit(1);
             };
             let state_dir = resolve_state_dir(loaded.config.storage.state_dir.as_deref(), &home);
@@ -359,11 +366,11 @@ fn main() {
         }
         Commands::Test { file } => {
             let loaded = load_effective_config(&cwd, &home).unwrap_or_else(|e| {
-                eprintln!("{}", e.red());
+                diagnose!(LogLevel::Error, "{}", e.red());
                 std::process::exit(1);
             });
             let suite = load_test_suite(&file).unwrap_or_else(|e| {
-                eprintln!("{}", e.red());
+                diagnose!(LogLevel::Error, "{}", e.red());
                 std::process::exit(1);
             });
             let outcomes = run_test_suite(&loaded, &suite);
@@ -402,7 +409,7 @@ fn main() {
                 path.display()
             ),
             Err(e) => {
-                eprintln!("{}", e.red());
+                diagnose!(LogLevel::Error, "{}", e.red());
                 std::process::exit(1);
             }
         },
@@ -415,7 +422,7 @@ fn main() {
                     path.display()
                 ),
                 Err(e) => {
-                    eprintln!("{}", e.red());
+                    diagnose!(LogLevel::Error, "{}", e.red());
                     std::process::exit(1);
                 }
             }
@@ -451,7 +458,12 @@ fn main() {
                 }
             }
             Err(e) => {
-                eprintln!("  {} config error: {}", "✗".red().bold(), e);
+                diagnose!(
+                    LogLevel::Error,
+                    "  {} config error: {}",
+                    "✗".red().bold(),
+                    e
+                );
                 std::process::exit(1);
             }
         },
@@ -467,7 +479,7 @@ fn main() {
                 }
             }
             Err(e) => {
-                eprintln!("{}", e.red());
+                diagnose!(LogLevel::Error, "{}", e.red());
                 std::process::exit(1);
             }
         },
@@ -482,13 +494,19 @@ fn main() {
                     );
                 } else {
                     for i in &issues {
-                        eprintln!("[{}] {}: {}", i.severity, i.rule_id, i.message);
+                        diagnose!(
+                            LogLevel::Warn,
+                            "[{}] {}: {}",
+                            i.severity,
+                            i.rule_id,
+                            i.message
+                        );
                     }
                     std::process::exit(1);
                 }
             }
             Err(e) => {
-                eprintln!("{}", e.red());
+                diagnose!(LogLevel::Error, "{}", e.red());
                 std::process::exit(1);
             }
         },
@@ -501,7 +519,7 @@ fn main() {
             prune,
         } => {
             let loaded = load_effective_config(&cwd, &home).unwrap_or_else(|e| {
-                eprintln!("{}", e.red());
+                diagnose!(LogLevel::Error, "{}", e.red());
                 std::process::exit(1);
             });
             let state_dir = resolve_state_dir(loaded.config.storage.state_dir.as_deref(), &home);
@@ -509,7 +527,7 @@ fn main() {
                 match prune_ledger(&state_dir, days) {
                     Ok(n) => println!("Pruned {} ledger files older than {} days.", n, days),
                     Err(e) => {
-                        eprintln!("{}", e.red());
+                        diagnose!(LogLevel::Error, "{}", e.red());
                         std::process::exit(1);
                     }
                 }
@@ -549,7 +567,7 @@ fn main() {
         }
         Commands::Status { session } => {
             let loaded = load_effective_config(&cwd, &home).unwrap_or_else(|e| {
-                eprintln!("{}", e.red());
+                diagnose!(LogLevel::Error, "{}", e.red());
                 std::process::exit(1);
             });
             let state_dir = resolve_state_dir(loaded.config.storage.state_dir.as_deref(), &home);
@@ -569,7 +587,7 @@ fn main() {
         }
         Commands::Stats => {
             let loaded = load_effective_config(&cwd, &home).unwrap_or_else(|e| {
-                eprintln!("{}", e.red());
+                diagnose!(LogLevel::Error, "{}", e.red());
                 std::process::exit(1);
             });
             let state_dir = resolve_state_dir(loaded.config.storage.state_dir.as_deref(), &home);

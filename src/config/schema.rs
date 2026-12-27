@@ -8,6 +8,66 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// Minimum severity emitted on stderr by [`diagnostic`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LogLevel {
+    Off,
+    Error,
+    Warn,
+    Info,
+    Debug,
+}
+
+impl LogLevel {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "error" => Some(Self::Error),
+            "warn" => Some(Self::Warn),
+            "info" => Some(Self::Info),
+            "debug" => Some(Self::Debug),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+        }
+    }
+}
+
+fn level_enabled(level: LogLevel, env_raw: Option<&str>) -> bool {
+    let configured = env_raw.and_then(LogLevel::parse).unwrap_or(LogLevel::Warn);
+    level != LogLevel::Off && level <= configured
+}
+
+/// Cached once per process so hooks (~2–4 ms) never re-read the environment.
+pub fn log_enabled(level: LogLevel) -> bool {
+    static ENV: OnceLock<Option<String>> = OnceLock::new();
+    let env = ENV.get_or_init(|| std::env::var("HARRIET_LOG_LEVEL").ok());
+    level_enabled(level, env.as_deref())
+}
+
+/// Single stderr-only diagnostic sink; never writes to stdout or fails closed.
+pub fn diagnostic(level: LogLevel, args: std::fmt::Arguments<'_>) {
+    if log_enabled(level) {
+        eprintln!("harriet [{}]: {}", level.label(), args);
+    }
+}
+
+macro_rules! diagnose {
+    ($level:expr, $($arg:tt)*) => {
+        $crate::config::schema::diagnostic($level, format_args!($($arg)*))
+    };
+}
+pub(crate) use diagnose;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -254,11 +314,13 @@ fn load_first_existing_config(
     let cfg = apply_partial_config(cfg, parsed);
     sources.push(selected.clone());
     for shadowed in shadowed_config_candidates(candidates, selected) {
-        warnings.push(format!(
+        let warning = format!(
             "Shadowed config ignored: {} (using {})",
             shadowed.display(),
             selected.display()
-        ));
+        );
+        diagnose!(LogLevel::Warn, "{}", warning);
+        warnings.push(warning);
     }
     Ok(cfg)
 }
@@ -428,6 +490,37 @@ rules:
                 .mode,
             HarrietMode::Observe
         );
+    }
+
+    #[test]
+    fn diagnostic_level_filtering_is_stderr_only_and_cached_config_is_optional() {
+        assert_eq!(LogLevel::parse(" OFF "), Some(LogLevel::Off));
+        assert_eq!(LogLevel::parse("Error"), Some(LogLevel::Error));
+        assert_eq!(LogLevel::parse("warn"), Some(LogLevel::Warn));
+        assert_eq!(LogLevel::parse("info"), Some(LogLevel::Info));
+        assert_eq!(LogLevel::parse("DEBUG"), Some(LogLevel::Debug));
+        assert_eq!(LogLevel::parse("verbose"), None);
+
+        // Default (unset or invalid) is `warn`: errors and warnings are emitted.
+        for env in [None, Some("bogus")] {
+            assert!(level_enabled(LogLevel::Error, env));
+            assert!(level_enabled(LogLevel::Warn, env));
+            assert!(!level_enabled(LogLevel::Info, env));
+            assert!(!level_enabled(LogLevel::Debug, env));
+        }
+        assert!(level_enabled(LogLevel::Error, Some("error")));
+        assert!(!level_enabled(LogLevel::Warn, Some("error")));
+        assert!(level_enabled(LogLevel::Warn, Some("warn")));
+        assert!(!level_enabled(LogLevel::Info, Some("warn")));
+        assert!(level_enabled(LogLevel::Info, Some("info")));
+        assert!(!level_enabled(LogLevel::Debug, Some("info")));
+        assert!(level_enabled(LogLevel::Debug, Some("debug")));
+        assert!(!level_enabled(LogLevel::Error, Some("off")));
+        assert!(!level_enabled(LogLevel::Debug, Some("off")));
+        assert!(!level_enabled(LogLevel::Off, Some("debug")));
+
+        // The helper only writes to stderr, never stdout.
+        diagnostic(LogLevel::Error, format_args!("unit-test diagnostic"));
     }
 
     #[test]

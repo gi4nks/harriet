@@ -1,4 +1,4 @@
-use crate::config::schema::{HarrietLimitsConfig, HarrietMode};
+use crate::config::schema::{diagnose, HarrietLimitsConfig, HarrietMode, LogLevel};
 use crate::core::facts::{cached_regex, match_glob};
 use crate::core::ledger::LedgerRecord;
 use crate::core::triage::{Band, TurnFacts};
@@ -370,22 +370,25 @@ pub fn evaluate_rules(
                 facts.args.as_deref(),
             ) {
                 (None | Some(""), _, _) => {
-                    eprintln!(
-                        "harriet: gate_rewrite rule `{}` has no rewrite_pattern; skipping rewrite",
+                    diagnose!(
+                        LogLevel::Warn,
+                        "gate_rewrite rule `{}` has no rewrite_pattern; skipping rewrite",
                         rule.id
                     );
                     None
                 }
                 (_, None | Some(""), _) => {
-                    eprintln!(
-                        "harriet: gate_rewrite rule `{}` has no rewrite_replace; skipping rewrite",
+                    diagnose!(
+                        LogLevel::Warn,
+                        "gate_rewrite rule `{}` has no rewrite_replace; skipping rewrite",
                         rule.id
                     );
                     None
                 }
                 (_, _, None) => {
-                    eprintln!(
-                        "harriet: gate_rewrite rule `{}` has no tool args; skipping rewrite",
+                    diagnose!(
+                        LogLevel::Warn,
+                        "gate_rewrite rule `{}` has no tool args; skipping rewrite",
                         rule.id
                     );
                     None
@@ -393,9 +396,11 @@ pub fn evaluate_rules(
                 (Some(pat), Some(rep), Some(orig)) => match cached_regex(pat) {
                     Some(re) => Some(re.replace_all(orig, rep).to_string()),
                     None => {
-                        eprintln!(
-                            "harriet: gate_rewrite rule `{}` has invalid rewrite_pattern `{}`; skipping rewrite",
-                            rule.id, pat
+                        diagnose!(
+                            LogLevel::Warn,
+                            "gate_rewrite rule `{}` has invalid rewrite_pattern `{}`; skipping rewrite",
+                            rule.id,
+                            pat
                         );
                         None
                     }

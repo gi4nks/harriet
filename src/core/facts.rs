@@ -1,4 +1,4 @@
-use crate::config::schema::HarrietConfig;
+use crate::config::schema::{diagnose, HarrietConfig, LogLevel};
 use crate::core::ledger::LedgerRecord;
 use crate::core::test_commands::is_test_command;
 use crate::core::triage::{triage_prompt, TurnFacts};
@@ -71,7 +71,7 @@ fn run_git_bounded(program: &str, argv: &[&str], timeout_ms: u64) -> Result<Stri
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(format!(
-                        "harriet: {} timed out after {}ms; degrading to empty facts",
+                        "{} timed out after {}ms; degrading to empty facts",
                         program, timeout_ms
                     ));
                 }
@@ -84,7 +84,7 @@ fn run_git_bounded(program: &str, argv: &[&str], timeout_ms: u64) -> Result<Stri
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("harriet: failed waiting for {}: {}", program, e));
+                return Err(format!("failed waiting for {}: {}", program, e));
             }
         }
     }
@@ -96,11 +96,11 @@ fn run_git_bounded(program: &str, argv: &[&str], timeout_ms: u64) -> Result<Stri
     match child.wait() {
         Ok(status) if status.success() => Ok(stdout),
         Ok(status) => Err(format!(
-            "harriet: {} exited with status {}; degrading to empty facts",
+            "{} exited with status {}; degrading to empty facts",
             program, status
         )),
         Err(e) => Err(format!(
-            "harriet: failed waiting for {}: {}; degrading to empty facts",
+            "failed waiting for {}: {}; degrading to empty facts",
             program, e
         )),
     }
@@ -210,7 +210,7 @@ fn git_touched_files_argv(program: &str, argv: &[&str], timeout_ms: u64) -> Vec<
     match run_git_bounded(program, argv, timeout_ms) {
         Ok(out) => parse_porcelain_touched(&out),
         Err(diagnostic) => {
-            eprintln!("{}", diagnostic);
+            diagnose!(LogLevel::Debug, "{}", diagnostic);
             Vec::new()
         }
     }
@@ -234,7 +234,7 @@ fn git_diff_lines_argv(program: &str, argv: &[&str], timeout_ms: u64) -> usize {
             })
             .sum(),
         Err(diagnostic) => {
-            eprintln!("{}", diagnostic);
+            diagnose!(LogLevel::Debug, "{}", diagnostic);
             0
         }
     }
