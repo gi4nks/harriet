@@ -1,0 +1,45 @@
+# Spec: Harden Harriet config resolution, `gate_rewrite` visibility, and hook diagnostics (O1 + O3; I1, I2, I4, I9) while preserving ADR-0003 fail-open hook output, ADR-0001 zero-LLM determinism, and ADR-0010 fail-closed CLI config resolution. No version bump/tag (`--bump skip`).
+
+- **Date**: 2026-12-27 11:06:37 +0000
+- **Branch**: flow/o1-o3-i1-i2-i4-i9-harden-harriet-20261227
+- **Status**: Completed (4/4 tasks)
+
+## Goal
+
+Harden Harriet config resolution, `gate_rewrite` visibility, and hook diagnostics (O1 + O3; I1, I2, I4, I9) while preserving ADR-0003 fail-open hook output, ADR-0001 zero-LLM determinism, and ADR-0010 fail-closed CLI config resolution. No version bump/tag (`--bump skip`).
+
+## Non-Negotiable Constraints
+
+- Scope: only `src/config/`, `src/main.rs`, `src/core/policy.rs`, `src/runtime/host_runtime.rs`, `tests/e2e.rs`. Do NOT edit ADRs, `CONTEXT.md`, `AGENTS.md`, `docs/specs/*`, or add new module files requiring `src/config/mod.rs` changes; place shared diagnostic helpers in `src/config/schema.rs`.
+- `harriet on` MUST always fail open: stdout `{}` and exit `0`, with all diagnostics strictly on stderr; `loop-break` must remain unbypassable under `bypassPermissions` (ADR-0003, ADR-0011).
+- Policy evaluation, config resolution, facts, and hooks remain deterministic with zero LLM/network calls (ADR-0001); diagnostics must be cheap enough for ~2–4 ms hooks (cache `HARRIET_LOG_LEVEL` once, no stdout writes, no formatting when suppressed).
+- CLI commands (`doctor`, `eval`, `lint`, `rules`, `status`, and aligned `log`/`stats`/`version`) fail closed on invalid config with a clear stderr message and non-zero exit (ADR-0010); never touch real user config/ledger/hooks in tests (use temp dirs).
+- Prefer surgical `edit` over full-file rewrites; no `#[deprecated]` shims; no whole-repo lint/format/full-suite commands (`make check`, `clippy --all-targets -- -D warnings`) in task `Verify:` — leave those to `flow complete`.
+
+## Tasks
+
+- [x] **T1**: Reject unknown `HARRIET_MODE` values with a stderr diagnostic (`Unknown HARRIET_MODE ... (valid: enforce, observe)`) and keep explicit `mode` / `HARRIET_MODE=observe` override precedence at `src/config/schema.rs:178-182,210-215`; preserve fail-open `{}` on `stdout` for `harriet on`. Add unit tests for mode validation/precedence (avoid process-global env races by passing the env value into a helper) and E2E assertions for diagnostic + `{}` fail-open. | Files: `src/config/schema.rs`, `tests/e2e.rs` | Verify: `cargo test config::schema`
+- [x] **T2**: Record shadowed config candidates in `LoadedConfig.warnings` (`src/config/paths.rs:30-75`, `src/config/schema.rs:176,227`) when a lower-priority existing config file is ignored in favor of the selected one; surface them in `doctor` (`src/main.rs:445-448`) and update the E2E assertion at `tests/e2e.rs:1017-1019` (plus add a shadowed-candidate E2E case). | Files: `src/config/paths.rs`, `src/config/schema.rs`, `src/main.rs`, `tests/e2e.rs` | Verify: `cargo test --test e2e e2e_init_doctor_rules_lint_and_version`
+- [x] **T3**: Validate `gate_rewrite` fields explicitly with stderr diagnostics (`src/core/policy.rs:366-385`) for missing/empty `rewrite_pattern`, missing/empty `rewrite_replace`, missing `facts.args`, and invalid regex so silent no-ops are visible without changing stdout decisions; align `log`/`stats`/`version` config error handling with ADR-0010 (`src/main.rs:178-181,500-502,566-568`: stderr diagnostic + exit 1 instead of swallowing the error); emit stderr diagnostics for discarded `append_row` results in `src/runtime/host_runtime.rs:86-105,137-155,191,233` (never fail-closed or stdout output). Add E2E assertions in `e2e_strict_schema_rejects_typos_and_post_compact_restores_open_state` covering gate_rewrite visibility, CLI config errors, and ledger append failure diagnostics. | Files: `src/core/policy.rs`, `src/main.rs`, `src/runtime/host_runtime.rs`, `tests/e2e.rs` | Verify: `cargo test --test e2e e2e_strict_schema_rejects_typos_and_post_compact_restores_open_state`
+- [x] **T4**: Add a single stderr-only diagnostic helper in `src/config/schema.rs` with optional `HARRIET_LOG_LEVEL` (`off`/`error`/`warn`/`info`/`debug`, cached once via `OnceLock`, no stdout output, cheap for ~2–4 ms hooks), migrate the T1–T3 diagnostic sites to it, and add unit + E2E regression tests asserting level filtering, no stdout contamination, `HARRIET_LOG_LEVEL=off` suppression, and fail-open `{}`. | Files: `src/config/schema.rs`, `src/core/policy.rs`, `src/runtime/host_runtime.rs`, `src/main.rs`, `tests/e2e.rs` | Verify: `cargo test`
+
+## Execution Log
+
+# Progress Log
+
+## Goal
+O1 + O3 (I1, I2, I4, I9) — Harden Harriet config resolution, `gate_rewrite` visibility and hook diagnostics without weakening ADR-0003 fail-open or ADR-0001 determinism (/srv/data/Projects/github/gi4nks/harriet). `--bump skip`: no version bump/tag. Scope: `src/config/`, `src/main.rs`, `src/core/policy.rs`, `src/runtime/host_runtime.rs`, `tests/e2e.rs` only; do NOT edit ADRs, CONTEXT.md, AGENTS.md, docs/specs/*; leave `make check` to flow complete. Micro-tasks (mark `- [x]` on disk after each Verify; 1–3 files each): - T1: Reject unknown `HARRIET_MODE` values with a stderr diagnostic and keep explicit `enforce`/`observe` override precedence at `src/config/schema.rs:178-182,210-215`; preserve fail-open `{}` on `stdout` for `harriet on`. | Verify: `cargo test config::schema` - T2: Record shadowed config candidates in `LoadedConfig.warnings` (`src/config/paths.rs:30-75`, `src/config/schema.rs:176,227`), surface them in `doctor` (`src/main.rs:447-448`), update E2E assertion at `tests/e2e.rs:1017-1019`. | Verify: `cargo test --test e2e e2e_init_doctor_rules_lint_and_version` - T3: Validate `gate_rewrite` fields explicitly with stderr diagnostics (`src/core/policy.rs:366-385`) so silent no-ops are visible; align `log`/`stats`/`version` config error handling with ADR-0010 (`src/main.rs:178-181,500-502,566-568`) and emit stderr diagnostics for discarded `append_row` results in `src/runtime/host_runtime.rs:86-105,137-155,191,233` (never fail-closed on stdout hooks). | Verify: `cargo test --test e2e e2e_strict_schema_rejects_typos_and_post_compact_restores_open_state` - T4: Add a single stderr-only diagnostic helper with optional `HARRIET_LOG_LEVEL` (no stdout output, cheap for ~2–4 ms hooks) and regression tests. | Verify: `cargo test` Full gate `make check` (fmt + clippy -D warnings + test) must pass. `flow complete --bump skip -y` archives spec, merges, pushes to `origin` and `github`, `make install` WITHOUT bump.
+
+Next task: done
+
+## T1 — Reject unknown `HARRIET_MODE` values with a stderr diagnostic (`Unknown HARRIET_MODE ... (valid: enforce, observe)`) and keep explicit `mode` / `HARRIET_MODE=observe` override precedence at `src/config/schema.rs:178-182,210-215`; preserve fail-open `{}` on `stdout` for `harriet on`. Add unit tests for mode validation/precedence (avoid process-global env races by passing the env value into a helper) and E2E assertions for diagnostic + `{}` fail-open. [2026-12-27 10:55:54]
+- **Verify**: `cargo test config::schema` passed (auto-verified by `flow`).
+
+## T2 — Record shadowed config candidates in `LoadedConfig.warnings` (`src/config/paths.rs:30-75`, `src/config/schema.rs:176,227`) when a lower-priority existing config file is ignored in favor of the selected one; surface them in `doctor` (`src/main.rs:445-448`) and update the E2E assertion at `tests/e2e.rs:1017-1019` (plus add a shadowed-candidate E2E case). [2026-12-27 10:58:28]
+- **Verify**: `cargo test --test e2e e2e_init_doctor_rules_lint_and_version` passed (auto-verified by `flow`).
+
+## T3 — Validate `gate_rewrite` fields explicitly with stderr diagnostics (`src/core/policy.rs:366-385`) for missing/empty `rewrite_pattern`, missing/empty `rewrite_replace`, missing `facts.args`, and invalid regex so silent no-ops are visible without changing stdout decisions; align `log`/`stats`/`version` config error handling with ADR-0010 (`src/main.rs:178-181,500-502,566-568`: stderr diagnostic + exit 1 instead of swallowing the error); emit stderr diagnostics for discarded `append_row` results in `src/runtime/host_runtime.rs:86-105,137-155,191,233` (never fail-closed or stdout output). Add E2E assertions in `e2e_strict_schema_rejects_typos_and_post_compact_restores_open_state` covering gate_rewrite visibility, CLI config errors, and ledger append failure diagnostics. [2026-12-27 11:01:39]
+- **Verify**: `cargo test --test e2e e2e_strict_schema_rejects_typos_and_post_compact_restores_open_state` passed (auto-verified by `flow`).
+
+## T4 — Add a single stderr-only diagnostic helper in `src/config/schema.rs` with optional `HARRIET_LOG_LEVEL` (`off`/`error`/`warn`/`info`/`debug`, cached once via `OnceLock`, no stdout output, cheap for ~2–4 ms hooks), migrate the T1–T3 diagnostic sites to it, and add unit + E2E regression tests asserting level filtering, no stdout contamination, `HARRIET_LOG_LEVEL=off` suppression, and fail-open `{}`. [2026-12-27 11:06:36]
+- **Verify**: `cargo test` passed (auto-verified by `flow`).
