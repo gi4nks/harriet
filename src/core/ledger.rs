@@ -1,3 +1,4 @@
+use crate::config::schema::{diagnose, LogLevel, DEFAULT_LEDGER_SCAN_MAX_ROWS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -49,50 +50,59 @@ pub fn ledger_file_path(base_dir: &Path) -> PathBuf {
     base_dir.join(format!("day-{}.jsonl", day))
 }
 
+/// Serialize one row (with its trailing newline) and write it in a single `write_all`.
+fn write_row<W: Write>(writer: &mut W, record: &LedgerRecord) -> Result<(), String> {
+    let mut line = serde_json::to_string(record).map_err(|e| e.to_string())?;
+    line.push('\n');
+    writer.write_all(line.as_bytes()).map_err(|e| e.to_string())
+}
+
 pub fn append_row(path: &Path, record: &LedgerRecord) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let line = serde_json::to_string(record).map_err(|e| e.to_string())?;
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
         .map_err(|e| e.to_string())?;
-    writeln!(file, "{}", line).map_err(|e| e.to_string())
+    write_row(&mut file, record)
 }
 
+/// Skip blank lines; emit a stderr diagnostic for non-blank corrupt lines without failing closed.
+fn parse_row(line: &str, path: &Path) -> Option<LedgerRecord> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match serde_json::from_str::<LedgerRecord>(trimmed) {
+        Ok(record) => Some(record),
+        Err(err) => {
+            diagnose!(
+                LogLevel::Warn,
+                "skipping corrupt ledger line in {} ({})",
+                path.display(),
+                err
+            );
+            None
+        }
+    }
+}
+
+/// Retained as a single-shard reader; `read_all_rows`/`read_recent_rows` are the bounded entry points.
+#[allow(dead_code)]
 pub fn read_rows(path: &Path) -> Vec<LedgerRecord> {
     let Ok(raw) = fs::read_to_string(path) else {
         return Vec::new();
     };
     raw.lines()
-        .filter_map(|line| {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                serde_json::from_str::<LedgerRecord>(trimmed).ok()
-            }
-        })
+        .filter_map(|line| parse_row(line, path))
         .collect()
 }
 
+/// Return at most `DEFAULT_LEDGER_SCAN_MAX_ROWS` newest rows in chronological order.
 pub fn read_all_rows(base_dir: &Path) -> Vec<LedgerRecord> {
-    let Ok(entries) = fs::read_dir(base_dir) else {
-        return Vec::new();
-    };
-    let mut files: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl"))
-        .collect();
-    files.sort();
-    let mut out = Vec::new();
-    for f in files {
-        out.extend(read_rows(&f));
-    }
-    out
+    read_recent_rows(base_dir, DEFAULT_LEDGER_SCAN_MAX_ROWS)
 }
 
 /// Return at most `max_rows` newest ledger rows in chronological order,
@@ -129,11 +139,7 @@ pub fn read_recent_rows(base_dir: &Path, max_rows: usize) -> Vec<LedgerRecord> {
             continue;
         };
         for line in raw.lines().rev() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Ok(record) = serde_json::from_str::<LedgerRecord>(trimmed) {
+            if let Some(record) = parse_row(line, &path) {
                 recent.push(record);
                 if recent.len() >= max_rows {
                     break;
@@ -323,5 +329,100 @@ mod tests {
         assert!(line.contains("\"observed_only\":true"));
         let parsed: LedgerRecord = serde_json::from_str(&line).unwrap();
         assert_eq!(parsed, observed);
+    }
+
+    struct CountingWriter {
+        buf: Vec<u8>,
+        write_calls: usize,
+        write_all_calls: usize,
+    }
+
+    impl Write for CountingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.write_calls += 1;
+            self.buf.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+            self.write_all_calls += 1;
+            self.buf.extend_from_slice(buf);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn append_row_uses_single_write_all_with_trailing_newline() {
+        let record = make_record("9");
+        let mut writer = CountingWriter {
+            buf: Vec::new(),
+            write_calls: 0,
+            write_all_calls: 0,
+        };
+        write_row(&mut writer, &record).unwrap();
+        assert_eq!(writer.write_all_calls, 1);
+        assert_eq!(writer.write_calls, 0);
+        let line = String::from_utf8(writer.buf).unwrap();
+        assert!(line.ends_with('\n'));
+        assert_eq!(line.lines().count(), 1);
+        assert_eq!(
+            serde_json::from_str::<LedgerRecord>(line.trim()).unwrap(),
+            record
+        );
+
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("day-1.jsonl");
+        append_row(&path, &record).unwrap();
+        let on_disk = fs::read_to_string(&path).unwrap();
+        assert_eq!(on_disk, line);
+        assert_eq!(read_rows(&path), vec![record]);
+    }
+
+    #[test]
+    fn corrupt_lines_are_skipped_with_tolerance() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("day-1.jsonl");
+        let first = serde_json::to_string(&make_record("1")).unwrap();
+        let last = serde_json::to_string(&make_record("2")).unwrap();
+        fs::write(&path, format!("{first}\n{{torn-line\n\nnot-json\n{last}\n")).unwrap();
+
+        assert_eq!(
+            read_rows(&path)
+                .iter()
+                .map(|r| r.ts.as_str())
+                .collect::<Vec<_>>(),
+            vec!["1", "2"]
+        );
+        assert_eq!(
+            read_recent_rows(tmp.path(), 10)
+                .iter()
+                .map(|r| r.ts.as_str())
+                .collect::<Vec<_>>(),
+            vec!["1", "2"]
+        );
+    }
+
+    #[test]
+    fn read_all_rows_caps_at_default_ledger_scan_max_rows() {
+        let tmp = tempdir().unwrap();
+        let total = DEFAULT_LEDGER_SCAN_MAX_ROWS + 5;
+        let split = DEFAULT_LEDGER_SCAN_MAX_ROWS + 2;
+        for (day, range) in [("day-1", 0..split), ("day-2", split..total)] {
+            let mut content = String::new();
+            for i in range {
+                content.push_str(&serde_json::to_string(&make_record(&i.to_string())).unwrap());
+                content.push('\n');
+            }
+            fs::write(tmp.path().join(format!("{day}.jsonl")), content).unwrap();
+        }
+
+        let rows = read_all_rows(tmp.path());
+        assert_eq!(rows.len(), DEFAULT_LEDGER_SCAN_MAX_ROWS);
+        assert_eq!(rows.first().unwrap().ts, "5");
+        assert_eq!(rows.last().unwrap().ts, (total - 1).to_string());
     }
 }
