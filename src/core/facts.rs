@@ -11,6 +11,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_GIT_TIMEOUT_MS: u64 = 1000;
@@ -61,48 +62,92 @@ fn run_git_bounded(program: &str, argv: &[&str], timeout_ms: u64) -> Result<Stri
         .spawn()
         .map_err(|e| format!("failed to spawn {}: {}", program, e))?;
 
+    // Stream stdout chunks on a separate thread so an inherited pipe held open
+    // by a grandchild cannot stall `read_to_end` past the deadline.
+    let (tx, rx) = channel();
+    if let Some(mut pipe) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match pipe.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        bytes.extend_from_slice(&buf[..n]);
+                        let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
+                    }
+                }
+            }
+        });
+    } else {
+        let _ = tx.send(String::new());
+    }
+
     let limit = Duration::from_millis(timeout_ms);
     let start = Instant::now();
+    let mut status = None;
+    let mut stdout = None;
     loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {
-                if start.elapsed() >= limit {
+        let remaining = limit.saturating_sub(start.elapsed());
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(Some(s)) => status = Some(s),
+                Ok(None) => {}
+                Err(e) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!(
-                        "{} timed out after {}ms; degrading to empty facts",
-                        program, timeout_ms
-                    ));
+                    return Err(format!("failed waiting for {}: {}", program, e));
                 }
-                let remaining = limit.saturating_sub(start.elapsed());
-                let step = Duration::from_millis(GIT_POLL_INTERVAL_MS)
-                    .min(remaining)
-                    .max(Duration::from_millis(1));
-                std::thread::sleep(step);
             }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("failed waiting for {}: {}", program, e));
+        }
+        if stdout.is_none() {
+            let step = remaining
+                .min(Duration::from_millis(GIT_POLL_INTERVAL_MS))
+                .max(Duration::from_millis(1));
+            match rx.recv_timeout(step) {
+                Ok(out) => {
+                    // Drain newer snapshots so partial output is not returned.
+                    let mut latest = out;
+                    while let Ok(newer) = rx.try_recv() {
+                        latest = newer;
+                    }
+                    stdout = Some(latest);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => stdout = Some(String::new()),
             }
+        }
+        if status.is_some() && stdout.is_some() {
+            break;
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "{} timed out after {}ms; degrading to empty facts",
+                program, timeout_ms
+            ));
         }
     }
 
-    let mut stdout = String::new();
-    if let Some(mut pipe) = child.stdout.take() {
-        let _ = pipe.read_to_string(&mut stdout);
-    }
-    match child.wait() {
-        Ok(status) if status.success() => Ok(stdout),
-        Ok(status) => Err(format!(
+    let (status, stdout) = match (status, stdout) {
+        (Some(status), Some(stdout)) => (status, stdout),
+        _ => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "{} timed out after {}ms; degrading to empty facts",
+                program, timeout_ms
+            ));
+        }
+    };
+    if status.success() {
+        Ok(stdout)
+    } else {
+        Err(format!(
             "{} exited with status {}; degrading to empty facts",
             program, status
-        )),
-        Err(e) => Err(format!(
-            "failed waiting for {}: {}; degrading to empty facts",
-            program, e
-        )),
+        ))
     }
 }
 
@@ -175,64 +220,78 @@ pub fn invalidate_facts_cache(cache_dir: &Path, cwd: &Path) {
     let _ = fs::remove_file(path);
 }
 
-/// Parse `git status --porcelain` output into touched file paths.
+/// Parse `git status --porcelain` output into (touched, untracked) file paths.
 /// For rename/copy entries (`R  old -> new`, `C  old -> new`) only the new
 /// path is extracted. Quoted paths are unquoted.
-fn parse_porcelain_touched(output: &str) -> Vec<String> {
-    output
-        .lines()
-        .filter_map(|line| {
-            if line.len() <= 3 {
-                return None;
-            }
-            let raw = line[3..].trim();
-            if raw.is_empty() {
-                return None;
-            }
-            let path = match raw.find(" -> ") {
-                Some(idx) => raw[idx + 4..].trim(),
-                None => raw,
-            };
-            let path = path
-                .strip_prefix('"')
-                .and_then(|p| p.strip_suffix('"'))
-                .unwrap_or(path);
-            if path.is_empty() {
-                None
-            } else {
-                Some(path.to_string())
-            }
-        })
-        .collect()
+fn parse_porcelain(output: &str) -> (Vec<String>, Vec<String>) {
+    let mut touched = Vec::new();
+    let mut untracked = Vec::new();
+    for line in output.lines() {
+        if line.len() <= 3 {
+            continue;
+        }
+        let status = &line.as_bytes()[..2];
+        let raw = line[3..].trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let path = match raw.find(" -> ") {
+            Some(idx) => raw[idx + 4..].trim(),
+            None => raw,
+        };
+        let path = path
+            .strip_prefix('"')
+            .and_then(|p| p.strip_suffix('"'))
+            .unwrap_or(path);
+        if path.is_empty() {
+            continue;
+        }
+        if status.contains(&b'?') {
+            untracked.push(path.to_string());
+        }
+        touched.push(path.to_string());
+    }
+    (touched, untracked)
 }
 
-fn git_touched_files_argv(program: &str, argv: &[&str], timeout_ms: u64) -> Vec<String> {
-    match run_git_bounded(program, argv, timeout_ms) {
-        Ok(out) => parse_porcelain_touched(&out),
+#[cfg(test)]
+fn parse_porcelain_touched(output: &str) -> Vec<String> {
+    parse_porcelain(output).0
+}
+
+fn git_status_facts(cwd: &Path, timeout_ms: u64) -> (Vec<String>, Vec<String>) {
+    let cwd_display = cwd.display().to_string();
+    let argv = ["-C", cwd_display.as_str(), "status", "--porcelain", "-uall"];
+    match run_git_bounded("git", &argv, timeout_ms) {
+        Ok(out) => parse_porcelain(&out),
         Err(diagnostic) => {
             diagnose!(LogLevel::Debug, "{}", diagnostic);
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
     }
 }
 
+fn sum_numstat(output: &str) -> usize {
+    output
+        .lines()
+        .map(|line| {
+            let mut parts = line.split_whitespace();
+            let add = parts
+                .next()
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            let del = parts
+                .next()
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            add + del
+        })
+        .sum()
+}
+
 fn git_diff_lines_argv(program: &str, argv: &[&str], timeout_ms: u64) -> usize {
     match run_git_bounded(program, argv, timeout_ms) {
-        Ok(out) => out
-            .lines()
-            .map(|line| {
-                let mut parts = line.split_whitespace();
-                let add = parts
-                    .next()
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .unwrap_or(0);
-                let del = parts
-                    .next()
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .unwrap_or(0);
-                add + del
-            })
-            .sum(),
+        Ok(out) => sum_numstat(&out),
         Err(diagnostic) => {
             diagnose!(LogLevel::Debug, "{}", diagnostic);
             0
@@ -240,24 +299,73 @@ fn git_diff_lines_argv(program: &str, argv: &[&str], timeout_ms: u64) -> usize {
     }
 }
 
+fn head_is_unborn(cwd: &Path) -> bool {
+    let Ok(head) = fs::read_to_string(cwd.join(".git").join("HEAD")) else {
+        return false;
+    };
+    let Some(target) = head.trim().strip_prefix("ref: ") else {
+        return false;
+    };
+    !cwd.join(".git").join(target).exists()
+}
+
+const MAX_UNTRACKED_SCAN_BYTES: u64 = 256 * 1024;
+
+fn untracked_file_lines(cwd: &Path, path: &str) -> usize {
+    let rel = Path::new(path);
+    if rel.is_absolute() {
+        return 0;
+    }
+    let Ok(file) = fs::File::open(cwd.join(rel)) else {
+        return 0;
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_UNTRACKED_SCAN_BYTES)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return 0;
+    }
+    if bytes.is_empty() || bytes.contains(&0) {
+        return 0;
+    }
+    let newlines = bytes.iter().filter(|&&b| b == b'\n').count();
+    newlines + usize::from(bytes.last() != Some(&b'\n'))
+}
+
+#[allow(dead_code)]
 pub fn git_touched_files_with_timeout(cwd: &Path, timeout_ms: u64) -> Vec<String> {
-    let cwd_display = cwd.display().to_string();
-    git_touched_files_argv(
-        "git",
-        &["-C", &cwd_display, "status", "--porcelain"],
-        timeout_ms,
-    )
+    git_status_facts(cwd, timeout_ms).0
 }
 
 pub fn git_diff_lines_with_timeout(cwd: &Path, timeout_ms: u64) -> usize {
     let cwd_display = cwd.display().to_string();
-    git_diff_lines_argv(
-        "git",
-        &["-C", &cwd_display, "diff", "--numstat", "HEAD"],
-        timeout_ms,
-    )
+    let head_argv = ["-C", cwd_display.as_str(), "diff", "--numstat", "HEAD"];
+    match run_git_bounded("git", &head_argv, timeout_ms) {
+        Ok(out) => sum_numstat(&out),
+        Err(diagnostic) => {
+            diagnose!(LogLevel::Debug, "{}", diagnostic);
+            if head_is_unborn(cwd) {
+                // No commits yet: combine staged (empty tree -> index),
+                // unstaged (index -> worktree) and untracked line counts.
+                let cached_argv = ["-C", cwd_display.as_str(), "diff", "--cached", "--numstat"];
+                let worktree_argv = ["-C", cwd_display.as_str(), "diff", "--numstat"];
+                let (_, untracked) = git_status_facts(cwd, timeout_ms);
+                git_diff_lines_argv("git", &cached_argv, timeout_ms)
+                    + git_diff_lines_argv("git", &worktree_argv, timeout_ms)
+                    + untracked
+                        .iter()
+                        .map(|path| untracked_file_lines(cwd, path))
+                        .sum::<usize>()
+            } else {
+                0
+            }
+        }
+    }
 }
 
+#[allow(dead_code)]
 pub fn git_touched_files(cwd: &Path) -> Vec<String> {
     git_touched_files_with_timeout(cwd, DEFAULT_GIT_TIMEOUT_MS)
 }
@@ -267,14 +375,21 @@ pub fn git_diff_lines(cwd: &Path) -> usize {
 }
 
 fn collect_git_facts(cwd: &Path, git_timeout_ms: u64) -> (Vec<String>, usize) {
-    if git_timeout_ms == DEFAULT_GIT_TIMEOUT_MS {
-        (git_touched_files(cwd), git_diff_lines(cwd))
+    let (touched, untracked) = git_status_facts(cwd, git_timeout_ms);
+    let mut diff_lines = if git_timeout_ms == DEFAULT_GIT_TIMEOUT_MS {
+        git_diff_lines(cwd)
     } else {
-        (
-            git_touched_files_with_timeout(cwd, git_timeout_ms),
-            git_diff_lines_with_timeout(cwd, git_timeout_ms),
-        )
+        git_diff_lines_with_timeout(cwd, git_timeout_ms)
+    };
+    // `--numstat` omits untracked paths; count their lines directly, except on
+    // an unborn HEAD where `git_diff_lines_with_timeout` already includes them.
+    if !head_is_unborn(cwd) {
+        diff_lines += untracked
+            .iter()
+            .map(|path| untracked_file_lines(cwd, path))
+            .sum::<usize>();
     }
+    (touched, diff_lines)
 }
 
 fn cached_git_facts(cpath: &Path, ttl_ms: u64, ledger_len: usize) -> Option<(Vec<String>, usize)> {
@@ -525,7 +640,6 @@ mod tests {
         );
         assert!(start.elapsed() < Duration::from_secs(2));
 
-        assert!(git_touched_files_argv("sh", &["-c", "sleep 30"], 20).is_empty());
         assert_eq!(git_diff_lines_argv("sh", &["-c", "sleep 30"], 20), 0);
         assert!(start.elapsed() < Duration::from_secs(4));
     }
@@ -552,5 +666,61 @@ mod tests {
             cached_regex(&format!("^pattern-{}$", i));
         }
         assert!(regex_cache_len() <= MAX_REGEX_CACHE_ENTRIES);
+    }
+
+    #[test]
+    fn git_stdout_read_does_not_block_on_inherited_pipe() {
+        let start = Instant::now();
+        // The grandchild inherits stdout and keeps the pipe open after the
+        // direct child exits; the hook must not wait for EOF.
+        let out = run_git_bounded("sh", &["-c", "echo ok; sleep 30 & exit 0"], 50).unwrap();
+        assert_eq!(out.trim(), "ok");
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn untracked_files_and_unborn_head_contribute_diff_lines() {
+        let tmp = tempdir().unwrap();
+        let status = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(tmp.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let content: String = (1..=25).map(|i| format!("line {}\n", i)).collect();
+        fs::create_dir_all(tmp.path().join("src")).unwrap();
+        fs::write(tmp.path().join("src/new.rs"), &content).unwrap();
+
+        let touched = git_touched_files(tmp.path());
+        assert_eq!(touched, vec!["src/new.rs".to_string()]);
+        assert_eq!(git_diff_lines(tmp.path()), 25);
+
+        let (facts_touched, facts_diff) = collect_git_facts(tmp.path(), DEFAULT_GIT_TIMEOUT_MS);
+        assert_eq!(facts_touched, touched);
+        assert_eq!(facts_diff, 25);
+        let facts = collect_facts(
+            tmp.path(),
+            &HarrietConfig::default(),
+            "PreToolUse",
+            "opencode",
+            "s1",
+            None,
+            None,
+            "",
+            &[],
+            None,
+        );
+        assert!(facts.source_touched);
+        assert!(facts.substantive);
+
+        // Staged additions on an unborn HEAD are also counted.
+        let add = Command::new("git")
+            .args(["add", "src/new.rs"])
+            .current_dir(tmp.path())
+            .status()
+            .unwrap();
+        assert!(add.success());
+        assert_eq!(git_diff_lines(tmp.path()), 25);
     }
 }
