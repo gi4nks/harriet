@@ -408,3 +408,66 @@ Severity-ordered findings from the shipped source (`24c7107` baseline, working t
 **Effort `[inference]`.** Low — fix handbook wording (`7 crates`, `path_glob` semantics, cache order, `antigravity` key), add the two ADR-0012 limits to `docs/examples/harriet.full.yaml`, label `docs/examples/*-hooks.json` as illustrative rather than installer-generated, and add a short curated summary above the `[1.0.1]` commit log.
 
 **Trade-off `[inference]`.** Aligning every example with the installer reduces illustrative variety for alternative host layouts; editing historical specs would violate the read-only constraint of this review and distort the audit trail, so documentation fixes should target current docs only.
+
+## 6. High-Value Improvement Opportunities
+
+All rankings and effort estimates below are **[inference]**; the underlying defects are **VERIFIED** in §5 with exact `file:line` anchors. Priority favors silent safety erosion (I1, I2, I4, I9) over latency and documentation polish. Every proposal must preserve the four invariants in `CONTEXT.md:39-45` / `AGENTS.md:27-34`: zero LLM/network calls, no real user config/ledger/hooks touched in tests, fail-open `{}` on `stdout` for `harriet on`, and unbypassable `loop-break`.
+
+### 6.1 Impact / Effort / Trade-off table
+
+| # | Opportunity (issue refs) | Concrete change & verified anchor | Impact | Effort `[inference]` | Trade-off `[inference]` |
+|---|---|---|---|---|---|
+| **O1** | Fail-closed config resolution and honest `HARRIET_MODE` (I1, I4, I9) | Reject unknown `HARRIET_MODE` values with a stderr diagnostic (`src/config/schema.rs:178-182,210-215`), populate `LoadedConfig.warnings` for shadowed config candidates (`:176,227`, `src/config/paths.rs:30-75`), and align `log`/`stats`/`version` with ADR-0010 (`src/main.rs:178-181,500-502,566-568`); amend ADR-0002 instead of adding mode presets | **High** — removes silent disabling of safety rules and gives `doctor` real signal; restores ADR-0002/0010 alignment | Low–Medium | Populating warnings requires updating `tests/e2e.rs:1017-1019`; strict `log`/`stats` prevents inspecting a broken config's ledger |
+| **O2** | TTL facts cache before Git forks, bounded reads, normalized paths (I3, I5) | Check `facts-<6 hex>.json` TTL and `ledger_len` before spawning Git (`src/core/facts.rs:269-308`), bound child stdout reads by `timeout_ms` (`:59,96-101`), handle unborn `HEAD`/untracked `diff_lines`, and strip cwd prefixes plus normalize `\`→`/` before `match_glob`/`matches_any_glob` (`:109-146,334-345`) | **High** — cuts two Git forks per cache hit and closes the absolute-path bypass of `source_touched` verification nudges | Low–Medium | Serving cached facts increases staleness within `factsCacheTtlMs` (already an ADR-0012 boundary); path normalization changes `path_glob` semantics for configs matching raw args |
+| **O3** | Silent `gate_rewrite` and hook observability (I2, I9) | Validate rewrite fields explicitly with stderr diagnostics (`src/core/policy.rs:366-385`), emit `append_row` failures instead of `let _ =` (`src/runtime/host_runtime.rs:86-105,137-155,191,233`), and add a single stderr-only diagnostic helper with optional `HARRIET_LOG_LEVEL` (`src/main.rs:246-260`) | **High** — makes suppressed safety rewrites and unwritable ledgers visible without breaking fail-open hooks | Low–Medium | Diagnostics must never touch `stdout` on `harriet on` (ADR-0003) and must stay cheap for a ~2–4 ms hook; making append failures fatal would violate fail-open |
+| **O4** | Ledger write atomicity and corrupt-line diagnostics (I6, I8) | Encode one row and issue a single `write_all` in `append_row` (`src/core/ledger.rs:52-63`), log skipped corrupt lines to stderr (`:73-77,119-125`) while keeping crash tolerance, and align offline `read_all_rows` consumers with `ledger_scan_max_rows` (`:81-96`, `src/main.rs:282,335-337,503,550,569`) | **Medium-High** — eliminates torn interleaved lines from concurrent hooks and ends silent loss of `block`/`failure` rows | Low for serialization/diagnostics; Medium for flock or integrity chaining | Cross-process locking adds Unix-only `flock` or a dependency against the 7-crate footprint (`Cargo.toml:7-14`); fail-closed parsing would reverse ADR-0004 decision 3 |
+| **O5** | Installer symlink, durability, and ownership safety (I7) | Detect symlinks with `symlink_metadata` at `src/installer.rs:142-150,239-253`, fsync parent dir after `fs::rename` (`:20-57`), and scope `antigravity` uninstall to recognized `harriet_hook_entry` commands instead of `obj.remove("harriet")` (`:255-264`) | **Medium** — protects dotfiles-managed host configs and unrelated user keys, completing ADR-0005's ownership guarantee | Low–Medium | Following symlinks risks writes outside the host dir; refusing them breaks legitimate managed-dotfile users; parent-dir fsync is platform-specific |
+| **O6** | Hermetic and negative-path E2E coverage (I10) | Clear inherited `HARRIET_*`/`XDG_*` in `run_harriet` (`tests/e2e.rs:12-33`), split the 1,026-LOC suite by concern, and add table-driven `test`/`lint`/`doctor` failure cases plus ADR-0012 limits, symlink installer, concurrent append, and corrupt-line fixtures | **Medium** — prevents ambient-env flakiness and makes limit/installer/ledger regressions fail `make check` | Low–Medium | More spawned CLI processes increase `cargo test` runtime and fixture maintenance; ledger-aware `RuleTestCase` changes the ADR-0007 schema |
+| **O7** | Documentation and config-template alignment (I11, I8) | Correct `docs/handbook.md:1,26,28-30,47-49` (`7 crates`, `path_glob` on raw args, cache order, `antigravity` key), add `ledgerScanMaxRows`/`autoPruneDays` to `docs/examples/harriet.full.yaml:38-46`, label `docs/examples/*-hooks.json` illustrative, and add a curated `[1.0.1]` summary above the commit log in `CHANGELOG.md:8-47` | **Medium** — stops users from copying divergent hook/config examples or relying on overstated cache/zero-dependency claims | Low | Labeling examples illustrative preserves alternative host layouts; historical specs stay untouched per §1.1 |
+| **O8** | ADR reconciliation and bounded regex cache policy (I4, I8) | Amend `docs/adr/0002-config-layering.md:15` to match the shipped `observe`-only `HARRIET_MODE`, document installer/main host awareness against ADR-0006, and decide between LRU eviction and documented wholesale `cache.clear()` at `src/core/facts.rs:16-18,26-39` | **Medium** — restores ADRs as trustworthy contracts and removes ambiguous cache-churn behavior | Low | Implementing ADR-0002 mode presets would conflict with authoritative `extends: []`; LRU adds state for a ≤512-pattern path |
+
+**Recommended sequencing `[inference]`.** O1 → O3 first (safety visibility), then O2 → O4 (hot-path latency and ledger integrity), then O5 → O6 → O7 → O8. Each item is independently shippable as a `flow` run whose per-task `Verify:` stays fast and leaves `make check` to `[verify].gate` (`.flow.toml:6-7`).
+
+### 6.2 Ready-to-run `flow` prompt blocks
+
+The three blocks below follow the repo's `flow` prompt conventions (one objective + explicit non-goals, 2–5 numbered micro-tasks of 1–3 files each, targeted `Verify:` commands, no global `make check` inside `Verify:`, and `PROGRESS.md` owned by `flow`). Run them from `/srv/data/Projects/github/gi4nks/harriet` after this review is complete.
+
+```text
+flow "Harden Harriet config resolution and hook diagnostics without weakening ADR-0003 fail-open or ADR-0001 determinism.
+Scope: src/config/, src/main.rs, src/runtime/host_runtime.rs, tests/e2e.rs only; do not edit ADRs, CONTEXT.md, AGENTS.md, docs/specs/*, PLAN.md, or PROGRESS.md; leave make check to flow complete.
+- [ ] **T1**: Reject unknown HARRIET_MODE values with a stderr diagnostic and keep explicit enforce/observe override precedence at src/config/schema.rs:178-182,210-215 | Files: src/config/schema.rs, src/main.rs | Verify: cargo test config::schema
+- [ ] **T2**: Record shadowed config candidates in LoadedConfig.warnings (src/config/paths.rs:30-75, src/config/schema.rs:176,227), surface them in doctor (src/main.rs:447-448), and update the E2E assertion at tests/e2e.rs:1017-1019 | Files: src/config/paths.rs, src/config/schema.rs, src/main.rs, tests/e2e.rs | Verify: cargo test --test e2e e2e_init_doctor_rules_lint_and_version
+- [ ] **T3**: Align log/stats/version config error handling with ADR-0010 (src/main.rs:178-181,500-502,566-568) and emit stderr diagnostics for discarded append_row results in src/runtime/host_runtime.rs:86-105,137-155,191,233 | Files: src/main.rs, src/runtime/host_runtime.rs | Verify: cargo test --test e2e e2e_strict_schema_rejects_typos_and_post_compact_restores_open_state" -y
+```
+
+```text
+flow "Make Harriet Git fact collection honor the TTL cache and normalize paths before glob matching, preserving ADR-0012 boundaries.
+Scope: src/core/facts.rs, src/core/policy.rs, docs/handbook.md, tests/e2e.rs only; no new dependencies, no LLM/network calls, and no PROGRESS.md edits; leave make check to flow complete.
+- [ ] **T1**: Check facts-<6 hex>.json TTL and cached.ledger_len before spawning the two bounded Git subprocesses in load_or_collect_git_facts (src/core/facts.rs:269-308) | Files: src/core/facts.rs | Verify: cargo test core::facts
+- [ ] **T2**: Bound child stdout reads by timeout_ms (src/core/facts.rs:59,96-101) and derive diff_lines for untracked files or an unborn HEAD without changing the git timeout invariant | Files: src/core/facts.rs | Verify: cargo test core::facts::tests::git_subprocess_timeout_degrades_to_empty_facts
+- [ ] **T3**: Strip cwd prefixes and normalize backslash separators before matches_any_glob / match_glob (src/core/facts.rs:109-146,334-345), document the glob dialect in docs/handbook.md:26, and add an absolute-path E2E case | Files: src/core/facts.rs, docs/handbook.md, tests/e2e.rs | Verify: cargo test --test e2e e2e_path_glob_protection_gate_rewrite_and_declarative_rule_test" -y
+```
+
+```text
+flow "Harden Harriet ledger writes and installer atomicity while preserving ADR-0004 crash tolerance and ADR-0005 hook preservation.
+Scope: src/core/ledger.rs, src/installer.rs, tests/e2e.rs only; no new dependencies and no PROGRESS.md edits; leave make check to flow complete.
+- [ ] **T1**: Encode each LedgerRecord once and write it with a single write_all in append_row (src/core/ledger.rs:52-63), and emit a stderr diagnostic for skipped corrupt lines (src/core/ledger.rs:73-77,119-125) without failing closed | Files: src/core/ledger.rs | Verify: cargo test core::ledger
+- [ ] **T2**: Detect symlinked shim and host config targets with symlink_metadata (src/installer.rs:142-150,239-253) and fsync the parent directory after fs::rename (src/installer.rs:20-57) | Files: src/installer.rs | Verify: cargo test installer::tests
+- [ ] **T3**: Scope antigravity uninstall to ownership-scoped harriet_hook_entry commands instead of obj.remove("harriet") (src/installer.rs:255-264) | Files: src/installer.rs | Verify: cargo test installer::tests::installs_and_uninstalls_preserving_other_user_hooks
+- [ ] **T4**: Clear inherited HARRIET_*/XDG_* variables in run_harriet (tests/e2e.rs:12-33) and add symlink-target and corrupt-ledger-line regression cases | Files: tests/e2e.rs | Verify: cargo test --test e2e e2e_install_uninstall_explain_and_log_filters_prune" -y
+```
+
+## 7. Verification
+
+### 7.1 Read-only diff and status check
+
+- `git diff --name-only` → `docs/ARCHITECTURE-REVIEW-2026-12-27.md` only; no application code, tests, `Cargo.toml`/`Cargo.lock`, `.flow.toml`, `CONTEXT.md`, ADRs, or historical `docs/specs/*` were modified (§1.1 read-only constraint holds).
+- `git status --short` → ` M docs/ARCHITECTURE-REVIEW-2026-12-27.md`, `?? PLAN.md`, `?? PROGRESS.md`. The latter two are flow-managed and were already untracked at baseline `24c7107`; no other untracked or modified files exist.
+
+### 7.2 Full check gate
+
+`make check` (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`) is **green**: 0 formatting diffs, 0 clippy warnings, and 43 passing tests (5 unit tests in `src/lib.rs`, 26 unit tests in `src/main.rs`, 12 E2E tests in `tests/e2e.rs`, 0 doc-tests; 0 failed). No test was weakened or modified to obtain this result.
+
+### 7.3 Completion
+
+`flow complete --bump skip -y` closes this review without a SemVer bump: it re-runs the fail-closed `[verify] gate = "make check"` (`.flow.toml:6-7`), archives `PLAN.md` into `docs/specs/YYYY-MM-DD-NN-<slug>.md`, commits, merges with `merge_strategy = "no-ff"` onto `branch = "main"` via `remote = "origin"` (`.flow.toml:9-16`), pushes, and runs `[deploy] cmd = "make install"` (`.flow.toml:18-19`). `--bump skip` is appropriate because the sole deliverable is this documentation-only architecture review (`Cargo.toml` remains at v1.0.1).
