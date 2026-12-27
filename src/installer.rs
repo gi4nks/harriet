@@ -120,11 +120,24 @@ fn entry_is_harriet(entry: &Value) -> bool {
     false
 }
 
+/// Remove only Harriet-owned commands, preserving foreign hooks even when nested
+/// inside the same `hooks` array as an owned command.
+fn retain_foreign_entries(entries: &mut Vec<Value>) {
+    entries.retain_mut(|entry| {
+        if let Some(hooks) = entry.get_mut("hooks").and_then(|h| h.as_array_mut()) {
+            retain_foreign_entries(hooks);
+            !hooks.is_empty()
+        } else {
+            !entry_is_harriet(entry)
+        }
+    });
+}
+
 fn strip_harriet_entries(hooks_map: &mut Map<String, Value>) {
     let keys: Vec<String> = hooks_map.keys().cloned().collect();
     for k in keys {
         if let Some(arr) = hooks_map.get_mut(&k).and_then(|v| v.as_array_mut()) {
-            arr.retain(|entry| !entry_is_harriet(entry));
+            retain_foreign_entries(arr);
             if arr.is_empty() {
                 hooks_map.remove(&k);
             }
@@ -197,14 +210,26 @@ pub fn install_host_hooks(
             let obj = root
                 .as_object_mut()
                 .ok_or_else(|| "Root JSON must be an object".to_string())?;
-            obj.insert(
-                "harriet".into(),
-                json!({
-                    "PreToolUse": [harriet_hook_entry("antigravity", "PreToolUse", Some("*"))],
-                    "PostToolUse": [harriet_hook_entry("antigravity", "PostToolUse", Some("*"))],
-                    "Stop": [harriet_hook_entry("antigravity", "Stop", None)],
-                }),
-            );
+            let hooks_map = obj
+                .entry("harriet")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| "`harriet` must be a JSON object".to_string())?;
+            strip_harriet_entries(hooks_map);
+
+            let specs: &[(&str, Option<&str>)] = &[
+                ("PreToolUse", Some("*")),
+                ("PostToolUse", Some("*")),
+                ("Stop", None),
+            ];
+            for (ev, matcher) in specs {
+                let arr = hooks_map
+                    .entry((*ev).to_string())
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                    .ok_or_else(|| format!("`harriet.{}` must be an array", ev))?;
+                arr.push(harriet_hook_entry("antigravity", ev, *matcher));
+            }
             write_json_atomic(&target, &root)?;
             Ok(target)
         }
@@ -281,8 +306,17 @@ pub fn uninstall_host_hooks(
             let raw = fs::read_to_string(&target).map_err(|e| e.to_string())?;
             let mut root: Value =
                 serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {}", e))?;
-            if let Some(obj) = root.as_object_mut() {
-                obj.remove("harriet");
+            let remove_harriet =
+                if let Some(hooks_map) = root.get_mut("harriet").and_then(|v| v.as_object_mut()) {
+                    strip_harriet_entries(hooks_map);
+                    hooks_map.is_empty()
+                } else {
+                    false
+                };
+            if remove_harriet {
+                if let Some(obj) = root.as_object_mut() {
+                    obj.remove("harriet");
+                }
             }
             write_json_atomic(&target, &root)?;
             Ok(target)
@@ -332,6 +366,105 @@ mod tests {
         let stop = after_uninstall["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop.len(), 1);
         assert_eq!(stop[0]["hooks"][0]["command"], "ph-hook.sh");
+
+        let ag_tmp = tempdir().unwrap();
+        let ag_file = ag_tmp.path().join("hooks.json");
+        let ag_existing = json!({
+            "unrelated": "keep",
+            "harriet": {
+                "PreToolUse": [
+                    { "matcher": "*", "hooks": [
+                        { "type": "command", "command": "foreign.sh" },
+                        harriet_hook_entry("antigravity", "PreToolUse", Some("*"))
+                    ] }
+                ],
+                "custom": [{ "hooks": [{ "type": "command", "command": "custom.sh" }] }]
+            }
+        });
+        fs::write(
+            &ag_file,
+            serde_json::to_string_pretty(&ag_existing).unwrap(),
+        )
+        .unwrap();
+
+        install_host_hooks(
+            "antigravity",
+            ag_tmp.path(),
+            ag_tmp.path(),
+            Some(&ag_file),
+            false,
+        )
+        .unwrap();
+        let ag_after_install: Value =
+            serde_json::from_str(&fs::read_to_string(&ag_file).unwrap()).unwrap();
+        assert_eq!(ag_after_install["unrelated"], "keep");
+        let pre = ag_after_install["harriet"]["PreToolUse"]
+            .as_array()
+            .unwrap();
+        assert_eq!(pre.len(), 2);
+        assert_eq!(pre[0]["hooks"].as_array().unwrap().len(), 1);
+        assert_eq!(pre[0]["hooks"][0]["command"], "foreign.sh");
+        assert_eq!(
+            ag_after_install["harriet"]["PostToolUse"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            ag_after_install["harriet"]["Stop"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            ag_after_install["harriet"]["custom"],
+            ag_existing["harriet"]["custom"]
+        );
+
+        uninstall_host_hooks("antigravity", ag_tmp.path(), ag_tmp.path(), Some(&ag_file)).unwrap();
+        let ag_after_uninstall: Value =
+            serde_json::from_str(&fs::read_to_string(&ag_file).unwrap()).unwrap();
+        assert_eq!(ag_after_uninstall["unrelated"], "keep");
+        assert_eq!(
+            ag_after_uninstall["harriet"]["custom"],
+            ag_existing["harriet"]["custom"]
+        );
+        let pre = ag_after_uninstall["harriet"]["PreToolUse"]
+            .as_array()
+            .unwrap();
+        assert_eq!(pre.len(), 1);
+        assert_eq!(pre[0]["hooks"][0]["command"], "foreign.sh");
+        assert!(!ag_after_uninstall["harriet"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|v| {
+                v.as_array()
+                    .is_some_and(|arr| arr.iter().any(entry_is_harriet))
+            }));
+
+        // When only Harriet-owned entries exist, `harriet` is removed cleanly.
+        let owned_file = ag_tmp.path().join("owned.json");
+        install_host_hooks(
+            "antigravity",
+            ag_tmp.path(),
+            ag_tmp.path(),
+            Some(&owned_file),
+            false,
+        )
+        .unwrap();
+        uninstall_host_hooks(
+            "antigravity",
+            ag_tmp.path(),
+            ag_tmp.path(),
+            Some(&owned_file),
+        )
+        .unwrap();
+        let owned_after: Value =
+            serde_json::from_str(&fs::read_to_string(&owned_file).unwrap()).unwrap();
+        assert_eq!(owned_after, json!({}));
     }
 
     #[test]
