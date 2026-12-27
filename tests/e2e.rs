@@ -1014,7 +1014,7 @@ fn e2e_repo_config_doctor_reports_active_preset_rules() {
     );
     assert!(doc_out.contains("0 lint issues"), "{doc_out}");
     assert!(
-        !doc_out.contains('!'),
+        !doc_out.contains("warning:"),
         "unexpected config warning: {doc_out}"
     );
 
@@ -1102,4 +1102,57 @@ fn e2e_unknown_harriet_mode_diagnoses_and_fails_open() {
     assert!(enforced.status.success());
     let v_enforced: Value = serde_json::from_str(&stdout_str(&enforced)).unwrap();
     assert_eq!(v_enforced["decision"], "pass");
+}
+
+#[test]
+fn e2e_doctor_reports_shadowed_config_candidates() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+    let global_dir = home.path().join(".config").join("harriet");
+    fs::create_dir_all(&global_dir).unwrap();
+
+    let global_selected = global_dir.join("config.yaml");
+    let global_shadowed = global_dir.join("config.yml");
+    fs::write(&global_selected, "version: 1\nmode: observe\n").unwrap();
+    fs::write(&global_shadowed, "version: 1\nmode: enforce\n").unwrap();
+
+    let project_selected = repo.path().join(".harriet.yaml");
+    let project_shadowed = repo.path().join("rules.yaml");
+    fs::write(
+        &project_selected,
+        "version: 1\nextends: []\nrules:\n  - id: selected-rule\n    when:\n      tool: Bash\n    then:\n      action: log_only\n",
+    )
+    .unwrap();
+    fs::write(
+        &project_shadowed,
+        "version: 1\nextends: []\nrules:\n  - id: shadowed-rule\n    when:\n      tool: Bash\n    then:\n      action: log_only\n",
+    )
+    .unwrap();
+
+    let doc = run_harriet(home.path(), repo.path(), &["doctor"], None);
+    assert!(doc.status.success());
+    let doc_out = stdout_str(&doc);
+    assert!(doc_out.contains("mode:       Observe"), "{doc_out}");
+    assert!(
+        doc_out.contains(&format!(
+            "Shadowed config ignored: {} (using {})",
+            global_shadowed.display(),
+            global_selected.display()
+        )),
+        "{doc_out}"
+    );
+    assert!(
+        doc_out.contains(&format!(
+            "Shadowed config ignored: {} (using {})",
+            project_shadowed.display(),
+            project_selected.display()
+        )),
+        "{doc_out}"
+    );
+
+    let rules = run_harriet(home.path(), repo.path(), &["rules"], None);
+    assert!(rules.status.success());
+    let rules_out = stdout_str(&rules);
+    assert!(rules_out.contains("selected-rule"), "{rules_out}");
+    assert!(!rules_out.contains("shadowed-rule"), "{rules_out}");
 }

@@ -443,7 +443,7 @@ fn main() {
                     println!("  stateDir:   {}", state_dir.display());
                     println!("  cacheDir:   {}", cache_dir.display());
                     for w in &l.warnings {
-                        println!("  {} {}", "!".yellow().bold(), w);
+                        println!("  {} warning: {}", "!".yellow().bold(), w);
                     }
                 }
                 Err(e) => {

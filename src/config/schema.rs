@@ -1,4 +1,6 @@
-use crate::config::paths::{resolve_global_config_candidates, resolve_project_config_candidates};
+use crate::config::paths::{
+    resolve_global_config_candidates, resolve_project_config_candidates, shadowed_config_candidates,
+};
 use crate::config::presets::{resolve_preset_rules, DEFAULT_PRESETS};
 use crate::core::policy::Rule;
 use crate::core::test_commands::DEFAULT_TEST_COMMAND_PATTERNS;
@@ -197,37 +199,25 @@ fn load_effective_config_with_mode_env(
     let env_observe = parse_mode_env(mode_env)?;
     let mut cfg = HarrietConfig::default();
     let mut sources = Vec::new();
-    let warnings = Vec::new();
+    let mut warnings = Vec::new();
 
     if let Some(mode) = env_observe {
         cfg.mode = mode;
     }
 
-    // Load first existing global config
-    for cand in resolve_global_config_candidates(home) {
-        if cand.is_file() {
-            let raw = fs::read_to_string(&cand)
-                .map_err(|e| format!("Failed reading {}: {}", cand.display(), e))?;
-            let is_json = cand.extension().and_then(|e| e.to_str()) == Some("json");
-            let parsed = parse_partial_config_str(&raw, is_json)?;
-            cfg = apply_partial_config(cfg, parsed);
-            sources.push(cand);
-            break;
-        }
-    }
-
-    // Load first existing project config
-    for cand in resolve_project_config_candidates(cwd) {
-        if cand.is_file() {
-            let raw = fs::read_to_string(&cand)
-                .map_err(|e| format!("Failed reading {}: {}", cand.display(), e))?;
-            let is_json = cand.extension().and_then(|e| e.to_str()) == Some("json");
-            let parsed = parse_partial_config_str(&raw, is_json)?;
-            cfg = apply_partial_config(cfg, parsed);
-            sources.push(cand);
-            break;
-        }
-    }
+    // Load first existing global config, then first existing project config.
+    cfg = load_first_existing_config(
+        &resolve_global_config_candidates(home),
+        cfg,
+        &mut sources,
+        &mut warnings,
+    )?;
+    cfg = load_first_existing_config(
+        &resolve_project_config_candidates(cwd),
+        cfg,
+        &mut sources,
+        &mut warnings,
+    )?;
 
     // Re-apply HARRIET_MODE=observe override at highest precedence
     if let Some(mode) = env_observe {
@@ -246,6 +236,31 @@ fn load_effective_config_with_mode_env(
         sources,
         warnings,
     })
+}
+
+fn load_first_existing_config(
+    candidates: &[PathBuf],
+    cfg: HarrietConfig,
+    sources: &mut Vec<PathBuf>,
+    warnings: &mut Vec<String>,
+) -> Result<HarrietConfig, String> {
+    let Some(selected) = candidates.iter().find(|c| c.is_file()) else {
+        return Ok(cfg);
+    };
+    let raw = fs::read_to_string(selected)
+        .map_err(|e| format!("Failed reading {}: {}", selected.display(), e))?;
+    let is_json = selected.extension().and_then(|e| e.to_str()) == Some("json");
+    let parsed = parse_partial_config_str(&raw, is_json)?;
+    let cfg = apply_partial_config(cfg, parsed);
+    sources.push(selected.clone());
+    for shadowed in shadowed_config_candidates(candidates, selected) {
+        warnings.push(format!(
+            "Shadowed config ignored: {} (using {})",
+            shadowed.display(),
+            selected.display()
+        ));
+    }
+    Ok(cfg)
 }
 
 fn apply_partial_config(base: HarrietConfig, overlay: PartialHarrietConfig) -> HarrietConfig {
@@ -412,6 +427,36 @@ rules:
                 .config
                 .mode,
             HarrietMode::Observe
+        );
+    }
+
+    #[test]
+    fn warns_about_shadowed_config_candidates() {
+        let tmp = tempdir().unwrap();
+        let selected = tmp.path().join(".harriet.yaml");
+        let shadowed = tmp.path().join("rules.yaml");
+        fs::write(&selected, "version: 1\nmode: observe\n").unwrap();
+        fs::write(&shadowed, "version: 1\nmode: enforce\n").unwrap();
+        let candidates = resolve_project_config_candidates(tmp.path());
+
+        let mut sources = Vec::new();
+        let mut warnings = Vec::new();
+        let cfg = load_first_existing_config(
+            &candidates,
+            HarrietConfig::default(),
+            &mut sources,
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(sources, vec![selected.clone()]);
+        assert_eq!(cfg.mode, HarrietMode::Observe);
+        assert_eq!(
+            warnings,
+            vec![format!(
+                "Shadowed config ignored: {} (using {})",
+                shadowed.display(),
+                selected.display()
+            )]
         );
     }
 }
