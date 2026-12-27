@@ -151,9 +151,37 @@ fn run_git_bounded(program: &str, argv: &[&str], timeout_ms: u64) -> Result<Stri
     }
 }
 
-pub fn match_glob(pattern: &str, path: &str) -> bool {
-    let p_norm = path.trim_start_matches("./");
-    let pat_norm = pattern.trim_start_matches("./");
+/// Normalize a path or glob for matching: convert `\` to `/`, strip an exact
+/// `cwd` prefix, drop leading `./` segments, and collapse duplicate slashes.
+/// Absolute paths outside `cwd` retain their leading `/` so a relative pattern
+/// cannot match them.
+pub fn normalize_glob_input(input: &str, cwd: &Path) -> String {
+    let slash = input.replace('\\', "/");
+    let cwd_slash = cwd.display().to_string().replace('\\', "/");
+    let cwd_prefix = cwd_slash.trim_end_matches('/');
+    let without_cwd = if cwd_prefix.is_empty() {
+        slash.as_str()
+    } else {
+        slash
+            .strip_prefix(cwd_prefix)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .unwrap_or(slash.as_str())
+    };
+    let mut out = String::with_capacity(without_cwd.len());
+    let mut prev_slash = false;
+    for ch in without_cwd.trim_start_matches("./").chars() {
+        if ch == '/' && prev_slash {
+            continue;
+        }
+        out.push(ch);
+        prev_slash = ch == '/';
+    }
+    out
+}
+
+pub fn match_glob(pattern: &str, path: &str, cwd: &Path) -> bool {
+    let p_norm = normalize_glob_input(path, cwd);
+    let pat_norm = normalize_glob_input(pattern, cwd);
     let mut re = String::from("^");
     let chars: Vec<char> = pat_norm.chars().collect();
     let mut i = 0;
@@ -183,11 +211,11 @@ pub fn match_glob(pattern: &str, path: &str) -> bool {
         }
     }
     re.push('$');
-    cached_regex(&re).is_some_and(|r| r.is_match(p_norm))
+    cached_regex(&re).is_some_and(|r| r.is_match(&p_norm))
 }
 
-pub fn matches_any_glob(patterns: &[String], path: &str) -> bool {
-    patterns.iter().any(|p| match_glob(p, path))
+pub fn matches_any_glob(patterns: &[String], path: &str, cwd: &Path) -> bool {
+    patterns.iter().any(|p| match_glob(p, path, cwd))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -460,16 +488,16 @@ pub fn collect_facts(
 
     let source_touched = touched_files
         .iter()
-        .any(|f| matches_any_glob(&cfg.paths.source, f));
+        .any(|f| matches_any_glob(&cfg.paths.source, f, cwd));
     let tests_touched = touched_files
         .iter()
-        .any(|f| matches_any_glob(&cfg.paths.tests, f));
+        .any(|f| matches_any_glob(&cfg.paths.tests, f, cwd));
     let specs_touched = touched_files
         .iter()
-        .any(|f| matches_any_glob(&cfg.paths.specs, f));
+        .any(|f| matches_any_glob(&cfg.paths.specs, f, cwd));
     let changelog_touched = touched_files
         .iter()
-        .any(|f| matches_any_glob(&cfg.paths.changelog, f));
+        .any(|f| matches_any_glob(&cfg.paths.changelog, f, cwd));
 
     let specs_present = cwd.join("docs").join("specs").is_dir();
 
@@ -547,15 +575,49 @@ mod tests {
 
     #[test]
     fn matches_nested_double_star_globs() {
-        assert!(match_glob("src/**", "src/main.rs"));
-        assert!(match_glob("packages/**/src/**", "packages/web/src/app.tsx"));
-        assert!(match_glob("packages/**/src/**", "packages/src/index.ts"));
-        assert!(match_glob("**/*.test.*", "src/core/policy.test.ts"));
-        assert!(!match_glob("src/**", "README.md"));
+        let cwd = Path::new("");
+        assert!(match_glob("src/**", "src/main.rs", cwd));
+        assert!(match_glob(
+            "packages/**/src/**",
+            "packages/web/src/app.tsx",
+            cwd
+        ));
+        assert!(match_glob(
+            "packages/**/src/**",
+            "packages/src/index.ts",
+            cwd
+        ));
+        assert!(match_glob("**/*.test.*", "src/core/policy.test.ts", cwd));
+        assert!(!match_glob("src/**", "README.md", cwd));
         assert!(!match_glob(
             "packages/**/src/**",
-            "packages/web/test/app.ts"
+            "packages/web/test/app.ts",
+            cwd
         ));
+    }
+
+    #[test]
+    fn normalizes_cwd_prefixes_and_backslashes_before_glob_matching() {
+        let cwd = Path::new("/work/proj");
+        let patterns = vec!["src/**".to_string()];
+        assert!(matches_any_glob(&patterns, "/work/proj/src/main.rs", cwd));
+        assert!(matches_any_glob(
+            &patterns,
+            r"C:\work\proj\src\main.rs",
+            Path::new(r"C:\work\proj")
+        ));
+        assert!(matches_any_glob(
+            &["/work/proj/src/**".to_string()],
+            "src/main.rs",
+            cwd
+        ));
+        assert!(match_glob(
+            r"/work/proj/migrations\**.sql",
+            "/work/proj/migrations/001.sql",
+            cwd
+        ));
+        assert!(!matches_any_glob(&patterns, "/other/proj/src/main.rs", cwd));
+        assert!(!matches_any_glob(&patterns, "/work/proj/README.md", cwd));
     }
 
     #[test]
@@ -659,7 +721,7 @@ mod tests {
         assert!(!regex_cache_contains("["));
         assert_eq!(regex_cache_len(), 1);
 
-        assert!(match_glob("src/**", "src/main.rs"));
+        assert!(match_glob("src/**", "src/main.rs", Path::new("")));
         assert_eq!(regex_cache_len(), 2);
 
         for i in 0..MAX_REGEX_CACHE_ENTRIES + 10 {

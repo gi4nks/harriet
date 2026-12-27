@@ -25,7 +25,7 @@ Harriet uses `#[serde(deny_unknown_fields)]` across all config structs to catch 
 ## Rules, Actions & Budgets
 
 ### Conditions (`when`)
-- `event`, `tool`, `arg_match` (regex), `path_glob` (full `**` glob matcher for `Edit`/`Write` file paths)
+- `event`, `tool`, `arg_match` (regex), `path_glob` (`**` glob matcher for `Edit`/`Write` file paths; dialect: `**/` matches zero or more directories, `**` matches any characters, `*` and `?` do not cross `/`, all other regex metacharacters are literal, patterns are anchored; there is no negation, character class, or brace expansion. Both pattern and path are normalized before matching: `\` becomes `/`, an exact cwd prefix and leading `./` are stripped, and duplicate `/` are collapsed, so absolute cwd-relative paths cannot bypass `path_glob` or `source_touched` verification facts; absolute paths outside cwd never match relative patterns)
 - Stateful & Git facts: `same_failure_gte`, `edits_since_test_gte`, `completion_claim`, `verification_missing`, `source_touched`, `substantive`, `tests_untouched`, `specs_present`, `specs_untouched`, `changelog_untouched`
 - Prompt triage: `intent`, `prompt_tokens_lte`, `prompt_has_deictic`
 

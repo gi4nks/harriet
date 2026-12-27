@@ -124,7 +124,8 @@ fn evaluate_conditions(w: &RuleWhen, facts: &TurnFacts) -> Vec<ConditionOutcome>
     }
     if let Some(glob) = &w.path_glob {
         let hay = facts.args.as_deref().unwrap_or("");
-        let ok = match_glob(glob, hay);
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let ok = match_glob(glob, hay, &cwd);
         push("path_glob", glob.clone(), format!("{:?}", hay), ok);
     }
     if let Some(n) = w.same_failure_gte {
@@ -742,7 +743,11 @@ mod tests {
             .iter()
             .all(|line| line.starts_with('✓')));
         assert!(is_test_command("cargo test", &pats));
-        assert!(match_glob("src/**", "src/main.rs"));
+        assert!(match_glob(
+            "src/**",
+            "src/main.rs",
+            std::path::Path::new("")
+        ));
         let len1 = regex_cache_len();
 
         for _ in 0..5 {
@@ -752,7 +757,11 @@ mod tests {
                 .iter()
                 .all(|line| line.starts_with('✓')));
             assert!(is_test_command("cargo test", &pats));
-            assert!(match_glob("src/**", "src/main.rs"));
+            assert!(match_glob(
+                "src/**",
+                "src/main.rs",
+                std::path::Path::new("")
+            ));
             assert_eq!(regex_cache_len(), len1, "patterns were recompiled");
         }
         assert!(regex_cache_contains(arg_pat));

@@ -835,6 +835,72 @@ rules:
     let eb: Value = serde_json::from_str(&stdout_str(&edit_block)).unwrap();
     assert_eq!(eb["hookSpecificOutput"]["permissionDecision"], "deny");
 
+    // Absolute cwd-prefixed and backslash paths must not bypass path_glob.
+    let abs_path = format!("{}/migrations/001.sql", repo.path().display());
+    let edit_abs = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "claude-code", "PreToolUse"],
+        Some(
+            &serde_json::json!({
+                "session_id": "p1",
+                "tool_name": "Edit",
+                "tool_input": { "file_path": abs_path }
+            })
+            .to_string(),
+        ),
+    );
+    let ea: Value = serde_json::from_str(&stdout_str(&edit_abs)).unwrap();
+    assert_eq!(ea["hookSpecificOutput"]["permissionDecision"], "deny");
+
+    let win_path = format!("{}\\migrations\\001.sql", repo.path().display());
+    let edit_win = run_harriet(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "claude-code", "PreToolUse"],
+        Some(
+            &serde_json::json!({
+                "session_id": "p1",
+                "tool_name": "Edit",
+                "tool_input": { "file_path": win_path }
+            })
+            .to_string(),
+        ),
+    );
+    let ew: Value = serde_json::from_str(&stdout_str(&edit_win)).unwrap();
+    assert_eq!(ew["hookSpecificOutput"]["permissionDecision"], "deny");
+
+    // An absolute cwd-prefixed paths.source pattern must still derive
+    // source_touched and trigger verification nudges.
+    let src_repo = tempdir().unwrap();
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(src_repo.path())
+        .status()
+        .unwrap()
+        .success());
+    fs::create_dir(src_repo.path().join("src")).unwrap();
+    fs::write(src_repo.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    let abs_src_glob = format!("{}/src/**", src_repo.path().display());
+    fs::write(
+        src_repo.path().join(".harriet.yaml"),
+        format!(
+            "version: 1\nextends: []\npaths:\n  source:\n    - {}\nrules:\n  - id: verify-absolute-source\n    when:\n      event: Stop\n      verification_missing: true\n    then:\n      action: inject_nudge\n      reason: \"Run tests for absolute-path source edits\"\n",
+            serde_json::to_string(&abs_src_glob).unwrap()
+        ),
+    )
+    .unwrap();
+    let stop_abs = run_harriet(
+        home.path(),
+        src_repo.path(),
+        &["on", "--host", "claude-code", "Stop"],
+        Some(r#"{"session_id":"p-abs"}"#),
+    );
+    let sa: Value = serde_json::from_str(&stdout_str(&stop_abs)).unwrap();
+    assert!(sa["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .is_some_and(|s| s.contains("Run tests for absolute-path source edits")));
+
     // Test gate_rewrite updatedInput
     let rw = run_harriet(
         home.path(),
