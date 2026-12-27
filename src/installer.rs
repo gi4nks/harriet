@@ -32,6 +32,7 @@ fn write_atomic(target: &Path, contents: &str) -> Result<(), String> {
         std::process::id(),
         WRITE_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
+    let mut renamed = false;
     let result = (|| {
         let mut file = OpenOptions::new()
             .write(true)
@@ -43,9 +44,18 @@ fn write_atomic(target: &Path, contents: &str) -> Result<(), String> {
         file.sync_all()
             .map_err(|e| format!("Failed syncing temp file: {}", e))?;
         fs::rename(&tmp, target)
-            .map_err(|e| format!("Failed replacing `{}`: {}", target.display(), e))
+            .map_err(|e| format!("Failed replacing `{}`: {}", target.display(), e))?;
+        renamed = true;
+        #[cfg(unix)]
+        {
+            let dir = fs::File::open(parent)
+                .map_err(|e| format!("Failed opening dir `{}`: {}", parent.display(), e))?;
+            dir.sync_all()
+                .map_err(|e| format!("Failed syncing dir `{}`: {}", parent.display(), e))?;
+        }
+        Ok(())
     })();
-    if result.is_err() {
+    if result.is_err() && !renamed {
         let _ = fs::remove_file(&tmp);
     }
     result
@@ -54,6 +64,19 @@ fn write_atomic(target: &Path, contents: &str) -> Result<(), String> {
 fn write_json_atomic(target: &Path, root: &Value) -> Result<(), String> {
     let encoded = serde_json::to_string_pretty(root).map_err(|e| e.to_string())?;
     write_atomic(target, &format!("{}\n", encoded))
+}
+
+/// Refuse symlinked targets so dotfile-managed symlinks are never followed or replaced.
+fn refuse_symlink_target(target: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(target) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "Refusing to use symlinked target `{}`: write to the real file instead",
+            target.display()
+        )),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Failed inspecting `{}`: {}", target.display(), e)),
+    }
 }
 
 fn is_harriet_command(cmd: &str) -> bool {
@@ -97,11 +120,24 @@ fn entry_is_harriet(entry: &Value) -> bool {
     false
 }
 
+/// Remove only Harriet-owned commands, preserving foreign hooks even when nested
+/// inside the same `hooks` array as an owned command.
+fn retain_foreign_entries(entries: &mut Vec<Value>) {
+    entries.retain_mut(|entry| {
+        if let Some(hooks) = entry.get_mut("hooks").and_then(|h| h.as_array_mut()) {
+            retain_foreign_entries(hooks);
+            !hooks.is_empty()
+        } else {
+            !entry_is_harriet(entry)
+        }
+    });
+}
+
 fn strip_harriet_entries(hooks_map: &mut Map<String, Value>) {
     let keys: Vec<String> = hooks_map.keys().cloned().collect();
     for k in keys {
         if let Some(arr) = hooks_map.get_mut(&k).and_then(|v| v.as_array_mut()) {
-            arr.retain(|entry| !entry_is_harriet(entry));
+            retain_foreign_entries(arr);
             if arr.is_empty() {
                 hooks_map.remove(&k);
             }
@@ -133,6 +169,7 @@ pub fn install_host_hooks(
         Some(p) => p.to_path_buf(),
         None => default_hook_target(host, cwd, home)?,
     };
+    refuse_symlink_target(&target)?;
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed creating dir: {}", e))?;
     }
@@ -173,14 +210,26 @@ pub fn install_host_hooks(
             let obj = root
                 .as_object_mut()
                 .ok_or_else(|| "Root JSON must be an object".to_string())?;
-            obj.insert(
-                "harriet".into(),
-                json!({
-                    "PreToolUse": [harriet_hook_entry("antigravity", "PreToolUse", Some("*"))],
-                    "PostToolUse": [harriet_hook_entry("antigravity", "PostToolUse", Some("*"))],
-                    "Stop": [harriet_hook_entry("antigravity", "Stop", None)],
-                }),
-            );
+            let hooks_map = obj
+                .entry("harriet")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| "`harriet` must be a JSON object".to_string())?;
+            strip_harriet_entries(hooks_map);
+
+            let specs: &[(&str, Option<&str>)] = &[
+                ("PreToolUse", Some("*")),
+                ("PostToolUse", Some("*")),
+                ("Stop", None),
+            ];
+            for (ev, matcher) in specs {
+                let arr = hooks_map
+                    .entry((*ev).to_string())
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                    .ok_or_else(|| format!("`harriet.{}` must be an array", ev))?;
+                arr.push(harriet_hook_entry("antigravity", ev, *matcher));
+            }
             write_json_atomic(&target, &root)?;
             Ok(target)
         }
@@ -236,6 +285,7 @@ pub fn uninstall_host_hooks(
         Some(p) => p.to_path_buf(),
         None => default_hook_target(host, cwd, home)?,
     };
+    refuse_symlink_target(&target)?;
     if !target.exists() {
         return Ok(target);
     }
@@ -256,8 +306,17 @@ pub fn uninstall_host_hooks(
             let raw = fs::read_to_string(&target).map_err(|e| e.to_string())?;
             let mut root: Value =
                 serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {}", e))?;
-            if let Some(obj) = root.as_object_mut() {
-                obj.remove("harriet");
+            let remove_harriet =
+                if let Some(hooks_map) = root.get_mut("harriet").and_then(|v| v.as_object_mut()) {
+                    strip_harriet_entries(hooks_map);
+                    hooks_map.is_empty()
+                } else {
+                    false
+                };
+            if remove_harriet {
+                if let Some(obj) = root.as_object_mut() {
+                    obj.remove("harriet");
+                }
             }
             write_json_atomic(&target, &root)?;
             Ok(target)
@@ -307,6 +366,105 @@ mod tests {
         let stop = after_uninstall["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop.len(), 1);
         assert_eq!(stop[0]["hooks"][0]["command"], "ph-hook.sh");
+
+        let ag_tmp = tempdir().unwrap();
+        let ag_file = ag_tmp.path().join("hooks.json");
+        let ag_existing = json!({
+            "unrelated": "keep",
+            "harriet": {
+                "PreToolUse": [
+                    { "matcher": "*", "hooks": [
+                        { "type": "command", "command": "foreign.sh" },
+                        harriet_hook_entry("antigravity", "PreToolUse", Some("*"))
+                    ] }
+                ],
+                "custom": [{ "hooks": [{ "type": "command", "command": "custom.sh" }] }]
+            }
+        });
+        fs::write(
+            &ag_file,
+            serde_json::to_string_pretty(&ag_existing).unwrap(),
+        )
+        .unwrap();
+
+        install_host_hooks(
+            "antigravity",
+            ag_tmp.path(),
+            ag_tmp.path(),
+            Some(&ag_file),
+            false,
+        )
+        .unwrap();
+        let ag_after_install: Value =
+            serde_json::from_str(&fs::read_to_string(&ag_file).unwrap()).unwrap();
+        assert_eq!(ag_after_install["unrelated"], "keep");
+        let pre = ag_after_install["harriet"]["PreToolUse"]
+            .as_array()
+            .unwrap();
+        assert_eq!(pre.len(), 2);
+        assert_eq!(pre[0]["hooks"].as_array().unwrap().len(), 1);
+        assert_eq!(pre[0]["hooks"][0]["command"], "foreign.sh");
+        assert_eq!(
+            ag_after_install["harriet"]["PostToolUse"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            ag_after_install["harriet"]["Stop"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            ag_after_install["harriet"]["custom"],
+            ag_existing["harriet"]["custom"]
+        );
+
+        uninstall_host_hooks("antigravity", ag_tmp.path(), ag_tmp.path(), Some(&ag_file)).unwrap();
+        let ag_after_uninstall: Value =
+            serde_json::from_str(&fs::read_to_string(&ag_file).unwrap()).unwrap();
+        assert_eq!(ag_after_uninstall["unrelated"], "keep");
+        assert_eq!(
+            ag_after_uninstall["harriet"]["custom"],
+            ag_existing["harriet"]["custom"]
+        );
+        let pre = ag_after_uninstall["harriet"]["PreToolUse"]
+            .as_array()
+            .unwrap();
+        assert_eq!(pre.len(), 1);
+        assert_eq!(pre[0]["hooks"][0]["command"], "foreign.sh");
+        assert!(!ag_after_uninstall["harriet"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|v| {
+                v.as_array()
+                    .is_some_and(|arr| arr.iter().any(entry_is_harriet))
+            }));
+
+        // When only Harriet-owned entries exist, `harriet` is removed cleanly.
+        let owned_file = ag_tmp.path().join("owned.json");
+        install_host_hooks(
+            "antigravity",
+            ag_tmp.path(),
+            ag_tmp.path(),
+            Some(&owned_file),
+            false,
+        )
+        .unwrap();
+        uninstall_host_hooks(
+            "antigravity",
+            ag_tmp.path(),
+            ag_tmp.path(),
+            Some(&owned_file),
+        )
+        .unwrap();
+        let owned_after: Value =
+            serde_json::from_str(&fs::read_to_string(&owned_file).unwrap()).unwrap();
+        assert_eq!(owned_after, json!({}));
     }
 
     #[test]
@@ -401,5 +559,99 @@ mod tests {
         let after_uninstall = fs::read_to_string(&hooks_file).unwrap();
         uninstall_host_hooks("codex", tmp.path(), tmp.path(), Some(&hooks_file)).unwrap();
         assert_eq!(fs::read_to_string(&hooks_file).unwrap(), after_uninstall);
+    }
+
+    #[test]
+    fn write_atomic_cleans_up_temp_on_error() {
+        let tmp = tempdir().unwrap();
+        let target = tmp.path().join("dir");
+        fs::create_dir(&target).unwrap();
+
+        let err = write_atomic(&target, "content").unwrap_err();
+        assert!(err.contains("Failed replacing"), "{}", err);
+
+        let entries: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["dir".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_targets_are_refused_without_leaving_temps() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempdir().unwrap();
+
+        let real_shim = tmp.path().join("dotfiles-harriet.ts");
+        let shim_link = tmp.path().join("harriet.ts");
+        fs::write(
+            &real_shim,
+            format!(
+                "{}\nexport function runHarriet() {{ return {{}}; }}\n",
+                SHIM_MARKER
+            ),
+        )
+        .unwrap();
+        symlink(&real_shim, &shim_link).unwrap();
+        let shim_before = fs::read_to_string(&real_shim).unwrap();
+
+        let err = install_host_hooks("opencode", tmp.path(), tmp.path(), Some(&shim_link), false)
+            .unwrap_err();
+        assert!(err.contains("symlink"), "{}", err);
+        let err = install_host_hooks("opencode", tmp.path(), tmp.path(), Some(&shim_link), true)
+            .unwrap_err();
+        assert!(err.contains("symlink"), "{}", err);
+        let err =
+            uninstall_host_hooks("opencode", tmp.path(), tmp.path(), Some(&shim_link)).unwrap_err();
+        assert!(err.contains("symlink"), "{}", err);
+        assert!(fs::symlink_metadata(&shim_link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&real_shim).unwrap(), shim_before);
+
+        let real_hooks = tmp.path().join("dotfiles-hooks.json");
+        let hooks_link = tmp.path().join("hooks.json");
+        let hooks_before =
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"user.sh"}]}]}}"#;
+        fs::write(&real_hooks, hooks_before).unwrap();
+        symlink(&real_hooks, &hooks_link).unwrap();
+
+        let err = install_host_hooks("codex", tmp.path(), tmp.path(), Some(&hooks_link), false)
+            .unwrap_err();
+        assert!(err.contains("symlink"), "{}", err);
+        let err =
+            uninstall_host_hooks("codex", tmp.path(), tmp.path(), Some(&hooks_link)).unwrap_err();
+        assert!(err.contains("symlink"), "{}", err);
+        assert!(fs::symlink_metadata(&hooks_link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&real_hooks).unwrap(), hooks_before);
+
+        let dangling = tmp.path().join("dangling.json");
+        symlink(tmp.path().join("missing.json"), &dangling).unwrap();
+        let err = install_host_hooks("codex", tmp.path(), tmp.path(), Some(&dangling), false)
+            .unwrap_err();
+        assert!(err.contains("symlink"), "{}", err);
+        let err =
+            uninstall_host_hooks("codex", tmp.path(), tmp.path(), Some(&dangling)).unwrap_err();
+        assert!(err.contains("symlink"), "{}", err);
+        assert!(fs::symlink_metadata(&dangling)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        let entries: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !entries.iter().any(|e| e.ends_with(".tmp")),
+            "{:?}",
+            entries
+        );
     }
 }

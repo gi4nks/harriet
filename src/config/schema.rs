@@ -123,6 +123,9 @@ impl Default for HarrietDetectionConfig {
     }
 }
 
+/// Default cap on ledger rows scanned in a single pass.
+pub const DEFAULT_LEDGER_SCAN_MAX_ROWS: usize = 5000;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct HarrietLimitsConfig {
@@ -143,7 +146,7 @@ impl Default for HarrietLimitsConfig {
             nudge_budget_bytes: 500,
             git_timeout_ms: 1000,
             facts_cache_ttl_ms: 3000,
-            ledger_scan_max_rows: 5000,
+            ledger_scan_max_rows: DEFAULT_LEDGER_SCAN_MAX_ROWS,
             auto_prune_days: 0,
         }
     }
