@@ -6,35 +6,91 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_GIT_TIMEOUT_MS: u64 = 1000;
 const GIT_POLL_INTERVAL_MS: u64 = 10;
 const MAX_REGEX_CACHE_ENTRIES: usize = 512;
 
+struct RegexCache {
+    entries: HashMap<String, Arc<Regex>>,
+    /// Keys in least- to most-recently-used order.
+    order: VecDeque<String>,
+}
+
+impl RegexCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn get(&mut self, pattern: &str) -> Option<Arc<Regex>> {
+        let re = Arc::clone(self.entries.get(pattern)?);
+        self.touch(pattern);
+        Some(re)
+    }
+
+    fn touch(&mut self, pattern: &str) {
+        if self.entries.contains_key(pattern) {
+            self.order.retain(|key| key != pattern);
+            self.order.push_back(pattern.to_string());
+        }
+    }
+
+    fn insert(&mut self, pattern: String, re: Arc<Regex>) {
+        if self.entries.contains_key(&pattern) {
+            self.touch(&pattern);
+            return;
+        }
+        if self.entries.len() >= MAX_REGEX_CACHE_ENTRIES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(pattern.clone(), re);
+        self.order.push_back(pattern);
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    fn contains_key(&self, pattern: &str) -> bool {
+        self.entries.contains_key(pattern)
+    }
+
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+}
+
 thread_local! {
-    static REGEX_CACHE: RefCell<HashMap<String, &'static Regex>> = RefCell::new(HashMap::new());
+    static REGEX_CACHE: RefCell<RegexCache> = RefCell::new(RegexCache::new());
 }
 
 /// Return a cached compiled regex for `pattern`, or `None` if the pattern is invalid.
-/// The cache is bounded per thread; invalid patterns are never cached.
-pub(crate) fn cached_regex(pattern: &str) -> Option<&'static Regex> {
+/// The cache is bounded per thread with LRU eviction; invalid patterns are never cached.
+pub(crate) fn cached_regex(pattern: &str) -> Option<Arc<Regex>> {
     REGEX_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if let Some(re) = cache.get(pattern) {
-            return Some(*re);
+            return Some(re);
         }
-        if cache.len() >= MAX_REGEX_CACHE_ENTRIES {
-            cache.clear();
-        }
-        let re: &'static Regex = Box::leak(Box::new(Regex::new(pattern).ok()?));
-        cache.insert(pattern.to_string(), re);
+        let re = Arc::new(Regex::new(pattern).ok()?);
+        cache.insert(pattern.to_string(), Arc::clone(&re));
         Some(re)
     })
 }
@@ -712,7 +768,10 @@ mod tests {
         let pat = r"^src/[a-z_]+\.rs$";
         let first = cached_regex(pat).unwrap();
         let second = cached_regex(pat).unwrap();
-        assert!(std::ptr::eq(first, second), "expected cache hit");
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &second),
+            "expected cache hit"
+        );
         assert_eq!(regex_cache_len(), 1);
         assert!(regex_cache_contains(pat));
 
@@ -727,7 +786,36 @@ mod tests {
         for i in 0..MAX_REGEX_CACHE_ENTRIES + 10 {
             cached_regex(&format!("^pattern-{}$", i));
         }
-        assert!(regex_cache_len() <= MAX_REGEX_CACHE_ENTRIES);
+        assert_eq!(regex_cache_len(), MAX_REGEX_CACHE_ENTRIES);
+    }
+
+    #[test]
+    fn cached_regex_lru_evicts_oldest_only_without_wholesale_clear() {
+        clear_regex_cache();
+        let hot = "^hot-[0-9]+$".to_string();
+        assert!(cached_regex(&hot).is_some());
+        for i in 0..MAX_REGEX_CACHE_ENTRIES - 1 {
+            assert!(cached_regex(&format!("^fill-{}$", i)).is_some());
+        }
+        assert_eq!(regex_cache_len(), MAX_REGEX_CACHE_ENTRIES);
+
+        // Refresh `hot` so the oldest untouched entry becomes the eviction victim.
+        assert!(cached_regex(&hot).is_some());
+        assert!(cached_regex("^new-pattern$").is_some());
+
+        assert_eq!(regex_cache_len(), MAX_REGEX_CACHE_ENTRIES);
+        assert!(regex_cache_contains(&hot));
+        assert!(
+            !regex_cache_contains("^fill-0$"),
+            "least-recently-used entry should be evicted"
+        );
+        assert!(
+            regex_cache_contains("^fill-1$"),
+            "eviction must not clear all hot patterns"
+        );
+        assert!(regex_cache_contains("^new-pattern$"));
+        clear_regex_cache();
+        assert_eq!(regex_cache_len(), 0);
     }
 
     #[test]

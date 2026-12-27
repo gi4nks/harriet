@@ -40,6 +40,7 @@ Harriet uses `#[serde(deny_unknown_fields)]` across all config structs to catch 
 ### Facts Caching & Session Continuity
 - Git status (`git status --porcelain`) and diff-line (`git diff --numstat HEAD`) facts are cached per working directory with a configurable TTL (`limits.factsCacheTtlMs`, default `3000` ms). A cached entry is reused only while its TTL has not expired and the ledger length (`ledger_len`) is unchanged; `PostToolUse` events explicitly call `invalidate_facts_cache` so tool outcomes refresh facts immediately. Invalidation is driven by TTL, ledger-length changes, and `PostToolUse`, not by `.git/index` or `.git/HEAD` mtimes.
 - `SessionStart` and `PostCompact` hooks automatically restore an open-state summary (edits, failures, last test, active nudges) within `limits.openStateMaxChars`.
+- **Regex cache**: `cached_regex` keeps compiled regexes in a bounded per-thread LRU cache (`MAX_REGEX_CACHE_ENTRIES = 512`) shared by glob matching, condition evaluation, and `gate_rewrite`. Invalid patterns are never cached; at capacity only the least-recently-used entry is evicted (no wholesale `clear()` that would trigger a recompilation storm), and evicted `Arc<Regex>` values are dropped so compiled regex memory stays bounded.
 
 ## Testing & Diagnostics
 
