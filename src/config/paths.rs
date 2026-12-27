@@ -74,6 +74,21 @@ pub fn resolve_project_config_candidates(cwd: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Existing lower-priority config files ignored in favor of `selected`.
+pub fn shadowed_config_candidates<'a>(candidates: &'a [PathBuf], selected: &Path) -> Vec<&'a Path> {
+    let mut after_selected = false;
+    let mut shadowed = Vec::new();
+    for cand in candidates {
+        if after_selected && cand.is_file() {
+            shadowed.push(cand.as_path());
+        }
+        if cand == selected {
+            after_selected = true;
+        }
+    }
+    shadowed
+}
+
 pub fn resolve_state_dir(configured: Option<&str>, home: &Path) -> PathBuf {
     if let Some(cfg) = configured.map(str::trim).filter(|s| !s.is_empty()) {
         return expand_home(cfg, home);
@@ -135,5 +150,22 @@ mod tests {
             resolve_cache_dir(Some("/tmp/hcache"), h),
             PathBuf::from("/tmp/hcache")
         );
+    }
+
+    #[test]
+    fn reports_only_existing_lower_priority_candidates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = tmp.path().join(".harriet.yaml");
+        let second = tmp.path().join(".harriet.yml");
+        let third = tmp.path().join("rules.yaml");
+        std::fs::write(&first, "version: 1\n").unwrap();
+        std::fs::write(&third, "version: 1\n").unwrap();
+        let candidates = vec![first.clone(), second, third.clone()];
+
+        assert_eq!(
+            shadowed_config_candidates(&candidates, &first),
+            vec![third.as_path()]
+        );
+        assert!(shadowed_config_candidates(&candidates, &third).is_empty());
     }
 }

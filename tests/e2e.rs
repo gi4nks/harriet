@@ -10,6 +10,16 @@ fn harriet_bin() -> &'static str {
 }
 
 fn run_harriet(home: &Path, cwd: &Path, args: &[&str], stdin_data: Option<&str>) -> Output {
+    run_harriet_with_env(home, cwd, args, stdin_data, &[])
+}
+
+fn run_harriet_with_env(
+    home: &Path,
+    cwd: &Path,
+    args: &[&str],
+    stdin_data: Option<&str>,
+    extra_env: &[(&str, &str)],
+) -> Output {
     let mut cmd = Command::new(harriet_bin());
     cmd.args(args)
         .current_dir(cwd)
@@ -19,6 +29,9 @@ fn run_harriet(home: &Path, cwd: &Path, args: &[&str], stdin_data: Option<&str>)
         .env("NO_COLOR", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (key, value) in extra_env {
+        cmd.env(key, value);
+    }
     if stdin_data.is_some() {
         cmd.stdin(Stdio::piped());
     } else {
@@ -513,14 +526,30 @@ fn e2e_strict_schema_rejects_typos_and_post_compact_restores_open_state() {
         &["lint"][..],
         &["rules"][..],
         &["status"][..],
+        &["log"][..],
+        &["stats"][..],
+        &["version"][..],
     ] {
+        let out = run_harriet(home.path(), repo.path(), cmd, None);
         assert!(
-            !run_harriet(home.path(), repo.path(), cmd, None)
-                .status
-                .success(),
+            !out.status.success(),
             "{} should fail on unknown preset",
             cmd[0]
         );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("Unknown preset `not-a-preset`"),
+            "{} stderr: {}",
+            cmd[0],
+            stderr
+        );
+        if !matches!(cmd[0], "doctor") {
+            assert!(
+                stdout_str(&out).is_empty(),
+                "{} should emit no stdout on config error",
+                cmd[0]
+            );
+        }
     }
     let preset_fail_open = run_harriet(
         home.path(),
@@ -627,6 +656,141 @@ rules:
     assert!(obs_rows
         .iter()
         .all(|r| r["rule_id"] != "open-state-restore"));
+
+    // gate_rewrite misconfigurations emit stderr diagnostics without changing stdout decisions.
+    let rw_home = tempdir().unwrap();
+    let rw_repo = tempdir().unwrap();
+    fs::write(
+        rw_repo.path().join(".harriet.yaml"),
+        r#"version: 1
+extends: []
+rules:
+  - id: rw-no-pattern
+    when: { tool: Bash, arg_match: "no-pattern" }
+    then: { action: gate_rewrite, reason: "no-pattern", rewrite_replace: "x" }
+  - id: rw-empty-pattern
+    when: { tool: Bash, arg_match: "empty-pattern" }
+    then: { action: gate_rewrite, reason: "empty-pattern", rewrite_pattern: "", rewrite_replace: "x" }
+  - id: rw-no-replace
+    when: { tool: Bash, arg_match: "no-replace" }
+    then: { action: gate_rewrite, reason: "no-replace", rewrite_pattern: "no-replace" }
+  - id: rw-empty-replace
+    when: { tool: Bash, arg_match: "empty-replace" }
+    then: { action: gate_rewrite, reason: "empty-replace", rewrite_pattern: "empty-replace", rewrite_replace: "" }
+  - id: rw-invalid-regex
+    when: { tool: Bash, arg_match: "invalid-regex" }
+    then: { action: gate_rewrite, reason: "invalid-regex", rewrite_pattern: "[broken", rewrite_replace: "x" }
+  - id: rw-no-args
+    when: { tool: Read }
+    then: { action: gate_rewrite, reason: "no-args", rewrite_pattern: "foo", rewrite_replace: "bar" }
+  - id: rw-ok
+    when: { tool: Bash, arg_match: "ok-rewrite" }
+    then: { action: gate_rewrite, reason: "ok-rewrite", rewrite_pattern: "ok-rewrite", rewrite_replace: "rewritten" }
+"#,
+    )
+    .unwrap();
+
+    for (stdin_data, expected_diagnostic) in [
+        (
+            r#"{"session_id":"rw","tool_name":"Bash","tool_input":{"command":"run no-pattern"}}"#,
+            "gate_rewrite rule `rw-no-pattern` has no rewrite_pattern",
+        ),
+        (
+            r#"{"session_id":"rw","tool_name":"Bash","tool_input":{"command":"run empty-pattern"}}"#,
+            "gate_rewrite rule `rw-empty-pattern` has no rewrite_pattern",
+        ),
+        (
+            r#"{"session_id":"rw","tool_name":"Bash","tool_input":{"command":"run no-replace"}}"#,
+            "gate_rewrite rule `rw-no-replace` has no rewrite_replace",
+        ),
+        (
+            r#"{"session_id":"rw","tool_name":"Bash","tool_input":{"command":"run empty-replace"}}"#,
+            "gate_rewrite rule `rw-empty-replace` has no rewrite_replace",
+        ),
+        (
+            r#"{"session_id":"rw","tool_name":"Bash","tool_input":{"command":"run invalid-regex"}}"#,
+            "gate_rewrite rule `rw-invalid-regex` has invalid rewrite_pattern `[broken`",
+        ),
+        (
+            r#"{"session_id":"rw","tool_name":"Read"}"#,
+            "gate_rewrite rule `rw-no-args` has no tool args",
+        ),
+    ] {
+        let out = run_harriet(
+            rw_home.path(),
+            rw_repo.path(),
+            &["on", "--host", "codex", "PreToolUse"],
+            Some(stdin_data),
+        );
+        assert!(out.status.success());
+        // stdout stays unchanged (no updatedInput); only stderr reveals the misconfiguration.
+        assert_eq!(stdout_str(&out).trim(), "{}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(expected_diagnostic), "stderr: {}", err);
+    }
+
+    let rw_ok = run_harriet(
+        rw_home.path(),
+        rw_repo.path(),
+        &["on", "--host", "codex", "PreToolUse"],
+        Some(r#"{"session_id":"rw","tool_name":"Bash","tool_input":{"command":"run ok-rewrite"}}"#),
+    );
+    let rw_ok_v: Value = serde_json::from_str(&stdout_str(&rw_ok)).unwrap();
+    assert_eq!(
+        rw_ok_v["hookSpecificOutput"]["updatedInput"]["command"],
+        "run rewritten"
+    );
+    assert!(!String::from_utf8_lossy(&rw_ok.stderr).contains("gate_rewrite rule"));
+
+    // Ledger append failures surface on stderr while stdout hooks keep failing open.
+    let append_home = tempdir().unwrap();
+    let append_repo = tempdir().unwrap();
+    let day = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 86_400;
+    fs::create_dir_all(
+        append_home
+            .path()
+            .join("ledger")
+            .join(format!("day-{}.jsonl", day)),
+    )
+    .unwrap();
+    for (event, stdin_data, expected_stdout) in [
+        (
+            "PreToolUse",
+            r#"{"session_id":"s-append","tool_name":"Bash","tool_input":{"command":"echo hi"}}"#,
+            "{}",
+        ),
+        (
+            "PreToolUse",
+            r#"{"session_id":"s-append","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}"#,
+            "deny",
+        ),
+        (
+            "PostToolUse",
+            r#"{"session_id":"s-append","tool_name":"Bash","tool_input":{"command":"echo hi"},"tool_response":{"exit_code":0}}"#,
+            "{}",
+        ),
+    ] {
+        let out = run_harriet(
+            append_home.path(),
+            append_repo.path(),
+            &["on", "--host", "codex", event],
+            Some(stdin_data),
+        );
+        assert!(out.status.success());
+        let out_str = stdout_str(&out);
+        if expected_stdout == "deny" {
+            let v: Value = serde_json::from_str(&out_str).unwrap();
+            assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+        } else {
+            assert_eq!(out_str.trim(), expected_stdout);
+        }
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("ledger append failed"), "stderr: {}", err);
+    }
 }
 
 #[test]
@@ -1014,7 +1178,7 @@ fn e2e_repo_config_doctor_reports_active_preset_rules() {
     );
     assert!(doc_out.contains("0 lint issues"), "{doc_out}");
     assert!(
-        !doc_out.contains('!'),
+        !doc_out.contains("warning:"),
         "unexpected config warning: {doc_out}"
     );
 
@@ -1023,4 +1187,269 @@ fn e2e_repo_config_doctor_reports_active_preset_rules() {
     let rules_out = stdout_str(&rules);
     assert!(rules_out.contains("deny-destructive-shell"), "{rules_out}");
     assert!(rules_out.contains("loop-break"), "{rules_out}");
+}
+
+#[test]
+fn e2e_unknown_harriet_mode_diagnoses_and_fails_open() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+    let payload =
+        r#"{"session_id":"mode-1","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}"#;
+
+    let mut child = Command::new(harriet_bin())
+        .args(["on", "--host", "claude-code", "PreToolUse"])
+        .current_dir(repo.path())
+        .env("HOME", home.path())
+        .env("HARRIET_STATE_DIR", home.path().join("ledger"))
+        .env("HARRIET_CACHE_DIR", home.path().join("cache"))
+        .env("HARRIET_MODE", "bogus")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    let bad = child.wait_with_output().unwrap();
+    assert!(bad.status.success());
+    assert_eq!(stdout_str(&bad).trim(), "{}");
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("Unknown HARRIET_MODE `bogus` (valid: enforce, observe)"),
+        "unexpected stderr: {stderr}"
+    );
+
+    // Valid HARRIET_MODE=observe still downgrades blocks to pass.
+    let observed = Command::new(harriet_bin())
+        .args([
+            "eval",
+            "--tool",
+            "Bash",
+            "--args",
+            "git push --force origin main",
+        ])
+        .current_dir(repo.path())
+        .env("HOME", home.path())
+        .env("HARRIET_STATE_DIR", home.path().join("ledger"))
+        .env("HARRIET_MODE", "observe")
+        .output()
+        .unwrap();
+    assert!(observed.status.success());
+    let v: Value = serde_json::from_str(&stdout_str(&observed)).unwrap();
+    assert_eq!(v["decision"], "pass");
+
+    // Explicit config mode wins over HARRIET_MODE=enforce.
+    fs::write(
+        repo.path().join(".harriet.yaml"),
+        "version: 1\nmode: observe\n",
+    )
+    .unwrap();
+    let enforced = Command::new(harriet_bin())
+        .args([
+            "eval",
+            "--tool",
+            "Bash",
+            "--args",
+            "git push --force origin main",
+        ])
+        .current_dir(repo.path())
+        .env("HOME", home.path())
+        .env("HARRIET_STATE_DIR", home.path().join("ledger"))
+        .env("HARRIET_MODE", "enforce")
+        .output()
+        .unwrap();
+    assert!(enforced.status.success());
+    let v_enforced: Value = serde_json::from_str(&stdout_str(&enforced)).unwrap();
+    assert_eq!(v_enforced["decision"], "pass");
+}
+
+#[test]
+fn e2e_doctor_reports_shadowed_config_candidates() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+    let global_dir = home.path().join(".config").join("harriet");
+    fs::create_dir_all(&global_dir).unwrap();
+
+    let global_selected = global_dir.join("config.yaml");
+    let global_shadowed = global_dir.join("config.yml");
+    fs::write(&global_selected, "version: 1\nmode: observe\n").unwrap();
+    fs::write(&global_shadowed, "version: 1\nmode: enforce\n").unwrap();
+
+    let project_selected = repo.path().join(".harriet.yaml");
+    let project_shadowed = repo.path().join("rules.yaml");
+    fs::write(
+        &project_selected,
+        "version: 1\nextends: []\nrules:\n  - id: selected-rule\n    when:\n      tool: Bash\n    then:\n      action: log_only\n",
+    )
+    .unwrap();
+    fs::write(
+        &project_shadowed,
+        "version: 1\nextends: []\nrules:\n  - id: shadowed-rule\n    when:\n      tool: Bash\n    then:\n      action: log_only\n",
+    )
+    .unwrap();
+
+    let doc = run_harriet(home.path(), repo.path(), &["doctor"], None);
+    assert!(doc.status.success());
+    let doc_out = stdout_str(&doc);
+    assert!(doc_out.contains("mode:       Observe"), "{doc_out}");
+    assert!(
+        doc_out.contains(&format!(
+            "Shadowed config ignored: {} (using {})",
+            global_shadowed.display(),
+            global_selected.display()
+        )),
+        "{doc_out}"
+    );
+    assert!(
+        doc_out.contains(&format!(
+            "Shadowed config ignored: {} (using {})",
+            project_shadowed.display(),
+            project_selected.display()
+        )),
+        "{doc_out}"
+    );
+
+    let rules = run_harriet(home.path(), repo.path(), &["rules"], None);
+    assert!(rules.status.success());
+    let rules_out = stdout_str(&rules);
+    assert!(rules_out.contains("selected-rule"), "{rules_out}");
+    assert!(!rules_out.contains("shadowed-rule"), "{rules_out}");
+}
+
+#[test]
+fn e2e_log_level_filters_stderr_diagnostics_and_keeps_stdout_clean() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+    // Keep git fact collection quiet so only diagnostic-level output appears on stderr.
+    assert!(Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(repo.path())
+        .output()
+        .unwrap()
+        .status
+        .success());
+    fs::write(
+        repo.path().join(".harriet.yaml"),
+        r#"version: 1
+extends: []
+rules:
+  - id: rw-missing-pattern
+    when: { tool: Bash, arg_match: "warn-case" }
+    then: { action: gate_rewrite, reason: "warn-case", rewrite_replace: "x" }
+  - id: deny-dangerous
+    when: { tool: Bash, arg_match: "rm -rf" }
+    then: { action: gate_deny, reason: "blocked" }
+"#,
+    )
+    .unwrap();
+
+    let warn_payload =
+        r#"{"session_id":"log-1","tool_name":"Bash","tool_input":{"command":"run warn-case"}}"#;
+    let warn_expected =
+        "harriet [warn]: gate_rewrite rule `rw-missing-pattern` has no rewrite_pattern";
+
+    for (level, expect_warn) in [
+        ("off", false),
+        ("error", false),
+        ("warn", true),
+        ("info", true),
+        ("debug", true),
+        ("bogus", true), // invalid falls back to default `warn`
+    ] {
+        let out = run_harriet_with_env(
+            home.path(),
+            repo.path(),
+            &["on", "--host", "codex", "PreToolUse"],
+            Some(warn_payload),
+            &[("HARRIET_LOG_LEVEL", level)],
+        );
+        assert!(out.status.success());
+        assert_eq!(stdout_str(&out).trim(), "{}", "level={level}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        if expect_warn {
+            assert!(err.contains(warn_expected), "level={level} stderr={err}");
+        } else {
+            assert!(err.is_empty(), "level={level} unexpected stderr={err}");
+        }
+    }
+
+    // Policy decisions are unaffected by log level; debug exposes git-fact degradation only.
+    for (level, expect_debug) in [
+        ("off", false),
+        ("error", false),
+        ("warn", false),
+        ("debug", true),
+    ] {
+        let out = run_harriet_with_env(
+            home.path(),
+            repo.path(),
+            &["on", "--host", "codex", "PreToolUse"],
+            Some(
+                r#"{"session_id":"log-1","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}"#,
+            ),
+            &[("HARRIET_LOG_LEVEL", level)],
+        );
+        assert!(out.status.success());
+        let v: Value = serde_json::from_str(&stdout_str(&out)).unwrap();
+        assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+        let err = String::from_utf8_lossy(&out.stderr);
+        if expect_debug {
+            assert!(
+                err.contains("harriet [debug]:"),
+                "level={level} stderr={err}"
+            );
+        } else {
+            assert!(err.is_empty(), "level={level} unexpected stderr={err}");
+        }
+    }
+
+    // Unknown HARRIET_MODE still fails open with `{}` and no stdout contamination.
+    for (level, expect_error) in [("off", false), ("error", true)] {
+        let out = run_harriet_with_env(
+            home.path(),
+            repo.path(),
+            &["on", "--host", "codex", "PreToolUse"],
+            Some(warn_payload),
+            &[("HARRIET_LOG_LEVEL", level), ("HARRIET_MODE", "bogus")],
+        );
+        assert!(out.status.success());
+        assert_eq!(stdout_str(&out).trim(), "{}", "level={level}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        if expect_error {
+            assert!(
+                err.contains("Unknown HARRIET_MODE `bogus` (valid: enforce, observe)"),
+                "level={level} stderr={err}"
+            );
+        } else {
+            assert!(err.is_empty(), "level={level} unexpected stderr={err}");
+        }
+    }
+
+    // Unknown host emits an error-level diagnostic while keeping stdout `{}`.
+    let off_host = run_harriet_with_env(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "bogus", "PreToolUse"],
+        Some(warn_payload),
+        &[("HARRIET_LOG_LEVEL", "off")],
+    );
+    assert!(off_host.status.success());
+    assert_eq!(stdout_str(&off_host).trim(), "{}");
+    assert!(off_host.stderr.is_empty());
+    let error_host = run_harriet_with_env(
+        home.path(),
+        repo.path(),
+        &["on", "--host", "bogus", "PreToolUse"],
+        Some(warn_payload),
+        &[("HARRIET_LOG_LEVEL", "error")],
+    );
+    assert!(error_host.status.success());
+    assert_eq!(stdout_str(&error_host).trim(), "{}");
+    assert!(String::from_utf8_lossy(&error_host.stderr)
+        .contains("harriet [error]: unknown host `bogus` (failing open)"));
 }

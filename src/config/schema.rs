@@ -1,4 +1,6 @@
-use crate::config::paths::{resolve_global_config_candidates, resolve_project_config_candidates};
+use crate::config::paths::{
+    resolve_global_config_candidates, resolve_project_config_candidates, shadowed_config_candidates,
+};
 use crate::config::presets::{resolve_preset_rules, DEFAULT_PRESETS};
 use crate::core::policy::Rule;
 use crate::core::test_commands::DEFAULT_TEST_COMMAND_PATTERNS;
@@ -6,6 +8,66 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// Minimum severity emitted on stderr by [`diagnostic`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LogLevel {
+    Off,
+    Error,
+    Warn,
+    Info,
+    Debug,
+}
+
+impl LogLevel {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "error" => Some(Self::Error),
+            "warn" => Some(Self::Warn),
+            "info" => Some(Self::Info),
+            "debug" => Some(Self::Debug),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+        }
+    }
+}
+
+fn level_enabled(level: LogLevel, env_raw: Option<&str>) -> bool {
+    let configured = env_raw.and_then(LogLevel::parse).unwrap_or(LogLevel::Warn);
+    level != LogLevel::Off && level <= configured
+}
+
+/// Cached once per process so hooks (~2–4 ms) never re-read the environment.
+pub fn log_enabled(level: LogLevel) -> bool {
+    static ENV: OnceLock<Option<String>> = OnceLock::new();
+    let env = ENV.get_or_init(|| std::env::var("HARRIET_LOG_LEVEL").ok());
+    level_enabled(level, env.as_deref())
+}
+
+/// Single stderr-only diagnostic sink; never writes to stdout or fails closed.
+pub fn diagnostic(level: LogLevel, args: std::fmt::Arguments<'_>) {
+    if log_enabled(level) {
+        eprintln!("harriet [{}]: {}", level.label(), args);
+    }
+}
+
+macro_rules! diagnose {
+    ($level:expr, $($arg:tt)*) => {
+        $crate::config::schema::diagnostic($level, format_args!($($arg)*))
+    };
+}
+pub(crate) use diagnose;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -170,48 +232,56 @@ pub fn merge_rules(base: Vec<Rule>, overlay: Vec<Rule>) -> Vec<Rule> {
     out
 }
 
+fn parse_mode_env(mode_env: Option<&str>) -> Result<Option<HarrietMode>, String> {
+    let Some(raw) = mode_env else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "observe" => Ok(Some(HarrietMode::Observe)),
+        "enforce" => Ok(None),
+        _ => Err(format!(
+            "Unknown HARRIET_MODE `{}` (valid: enforce, observe)",
+            trimmed
+        )),
+    }
+}
+
 pub fn load_effective_config(cwd: &Path, home: &Path) -> Result<LoadedConfig, String> {
+    load_effective_config_with_mode_env(cwd, home, std::env::var("HARRIET_MODE").ok().as_deref())
+}
+
+fn load_effective_config_with_mode_env(
+    cwd: &Path,
+    home: &Path,
+    mode_env: Option<&str>,
+) -> Result<LoadedConfig, String> {
+    let env_observe = parse_mode_env(mode_env)?;
     let mut cfg = HarrietConfig::default();
     let mut sources = Vec::new();
-    let warnings = Vec::new();
+    let mut warnings = Vec::new();
 
-    if let Ok(mode_env) = std::env::var("HARRIET_MODE") {
-        if mode_env.trim().eq_ignore_ascii_case("observe") {
-            cfg.mode = HarrietMode::Observe;
-        }
+    if let Some(mode) = env_observe {
+        cfg.mode = mode;
     }
 
-    // Load first existing global config
-    for cand in resolve_global_config_candidates(home) {
-        if cand.is_file() {
-            let raw = fs::read_to_string(&cand)
-                .map_err(|e| format!("Failed reading {}: {}", cand.display(), e))?;
-            let is_json = cand.extension().and_then(|e| e.to_str()) == Some("json");
-            let parsed = parse_partial_config_str(&raw, is_json)?;
-            cfg = apply_partial_config(cfg, parsed);
-            sources.push(cand);
-            break;
-        }
-    }
-
-    // Load first existing project config
-    for cand in resolve_project_config_candidates(cwd) {
-        if cand.is_file() {
-            let raw = fs::read_to_string(&cand)
-                .map_err(|e| format!("Failed reading {}: {}", cand.display(), e))?;
-            let is_json = cand.extension().and_then(|e| e.to_str()) == Some("json");
-            let parsed = parse_partial_config_str(&raw, is_json)?;
-            cfg = apply_partial_config(cfg, parsed);
-            sources.push(cand);
-            break;
-        }
-    }
+    // Load first existing global config, then first existing project config.
+    cfg = load_first_existing_config(
+        &resolve_global_config_candidates(home),
+        cfg,
+        &mut sources,
+        &mut warnings,
+    )?;
+    cfg = load_first_existing_config(
+        &resolve_project_config_candidates(cwd),
+        cfg,
+        &mut sources,
+        &mut warnings,
+    )?;
 
     // Re-apply HARRIET_MODE=observe override at highest precedence
-    if let Ok(mode_env) = std::env::var("HARRIET_MODE") {
-        if mode_env.trim().eq_ignore_ascii_case("observe") {
-            cfg.mode = HarrietMode::Observe;
-        }
+    if let Some(mode) = env_observe {
+        cfg.mode = mode;
     }
 
     let preset_rules = resolve_preset_rules(&cfg.extends)?;
@@ -226,6 +296,33 @@ pub fn load_effective_config(cwd: &Path, home: &Path) -> Result<LoadedConfig, St
         sources,
         warnings,
     })
+}
+
+fn load_first_existing_config(
+    candidates: &[PathBuf],
+    cfg: HarrietConfig,
+    sources: &mut Vec<PathBuf>,
+    warnings: &mut Vec<String>,
+) -> Result<HarrietConfig, String> {
+    let Some(selected) = candidates.iter().find(|c| c.is_file()) else {
+        return Ok(cfg);
+    };
+    let raw = fs::read_to_string(selected)
+        .map_err(|e| format!("Failed reading {}: {}", selected.display(), e))?;
+    let is_json = selected.extension().and_then(|e| e.to_str()) == Some("json");
+    let parsed = parse_partial_config_str(&raw, is_json)?;
+    let cfg = apply_partial_config(cfg, parsed);
+    sources.push(selected.clone());
+    for shadowed in shadowed_config_candidates(candidates, selected) {
+        let warning = format!(
+            "Shadowed config ignored: {} (using {})",
+            shadowed.display(),
+            selected.display()
+        );
+        diagnose!(LogLevel::Warn, "{}", warning);
+        warnings.push(warning);
+    }
+    Ok(cfg)
 }
 
 fn apply_partial_config(base: HarrietConfig, overlay: PartialHarrietConfig) -> HarrietConfig {
@@ -329,5 +426,130 @@ rules:
                 err
             );
         }
+    }
+
+    #[test]
+    fn rejects_unknown_harriet_mode_with_diagnostic() {
+        let tmp = tempdir().unwrap();
+        let err =
+            load_effective_config_with_mode_env(tmp.path(), tmp.path(), Some("bogus")).unwrap_err();
+        assert!(
+            err.contains("Unknown HARRIET_MODE `bogus` (valid: enforce, observe)"),
+            "unexpected error: {}",
+            err
+        );
+        assert_eq!(parse_mode_env(None).unwrap(), None);
+        assert_eq!(parse_mode_env(Some(" Enforce ")).unwrap(), None);
+        assert_eq!(
+            parse_mode_env(Some("OBSERVE")).unwrap(),
+            Some(HarrietMode::Observe)
+        );
+    }
+
+    #[test]
+    fn mode_precedence_explicit_config_and_env_observe() {
+        let tmp = tempdir().unwrap();
+        let cfg = tmp.path().join(".harriet.yaml");
+
+        assert_eq!(
+            load_effective_config_with_mode_env(tmp.path(), tmp.path(), None)
+                .unwrap()
+                .config
+                .mode,
+            HarrietMode::Enforce
+        );
+        assert_eq!(
+            load_effective_config_with_mode_env(tmp.path(), tmp.path(), Some("observe"))
+                .unwrap()
+                .config
+                .mode,
+            HarrietMode::Observe
+        );
+
+        fs::write(&cfg, "version: 1\nmode: observe\n").unwrap();
+        assert_eq!(
+            load_effective_config_with_mode_env(tmp.path(), tmp.path(), None)
+                .unwrap()
+                .config
+                .mode,
+            HarrietMode::Observe
+        );
+        assert_eq!(
+            load_effective_config_with_mode_env(tmp.path(), tmp.path(), Some("enforce"))
+                .unwrap()
+                .config
+                .mode,
+            HarrietMode::Observe
+        );
+
+        fs::write(&cfg, "version: 1\nmode: enforce\n").unwrap();
+        assert_eq!(
+            load_effective_config_with_mode_env(tmp.path(), tmp.path(), Some("observe"))
+                .unwrap()
+                .config
+                .mode,
+            HarrietMode::Observe
+        );
+    }
+
+    #[test]
+    fn diagnostic_level_filtering_is_stderr_only_and_cached_config_is_optional() {
+        assert_eq!(LogLevel::parse(" OFF "), Some(LogLevel::Off));
+        assert_eq!(LogLevel::parse("Error"), Some(LogLevel::Error));
+        assert_eq!(LogLevel::parse("warn"), Some(LogLevel::Warn));
+        assert_eq!(LogLevel::parse("info"), Some(LogLevel::Info));
+        assert_eq!(LogLevel::parse("DEBUG"), Some(LogLevel::Debug));
+        assert_eq!(LogLevel::parse("verbose"), None);
+
+        // Default (unset or invalid) is `warn`: errors and warnings are emitted.
+        for env in [None, Some("bogus")] {
+            assert!(level_enabled(LogLevel::Error, env));
+            assert!(level_enabled(LogLevel::Warn, env));
+            assert!(!level_enabled(LogLevel::Info, env));
+            assert!(!level_enabled(LogLevel::Debug, env));
+        }
+        assert!(level_enabled(LogLevel::Error, Some("error")));
+        assert!(!level_enabled(LogLevel::Warn, Some("error")));
+        assert!(level_enabled(LogLevel::Warn, Some("warn")));
+        assert!(!level_enabled(LogLevel::Info, Some("warn")));
+        assert!(level_enabled(LogLevel::Info, Some("info")));
+        assert!(!level_enabled(LogLevel::Debug, Some("info")));
+        assert!(level_enabled(LogLevel::Debug, Some("debug")));
+        assert!(!level_enabled(LogLevel::Error, Some("off")));
+        assert!(!level_enabled(LogLevel::Debug, Some("off")));
+        assert!(!level_enabled(LogLevel::Off, Some("debug")));
+
+        // The helper only writes to stderr, never stdout.
+        diagnostic(LogLevel::Error, format_args!("unit-test diagnostic"));
+    }
+
+    #[test]
+    fn warns_about_shadowed_config_candidates() {
+        let tmp = tempdir().unwrap();
+        let selected = tmp.path().join(".harriet.yaml");
+        let shadowed = tmp.path().join("rules.yaml");
+        fs::write(&selected, "version: 1\nmode: observe\n").unwrap();
+        fs::write(&shadowed, "version: 1\nmode: enforce\n").unwrap();
+        let candidates = resolve_project_config_candidates(tmp.path());
+
+        let mut sources = Vec::new();
+        let mut warnings = Vec::new();
+        let cfg = load_first_existing_config(
+            &candidates,
+            HarrietConfig::default(),
+            &mut sources,
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(sources, vec![selected.clone()]);
+        assert_eq!(cfg.mode, HarrietMode::Observe);
+        assert_eq!(
+            warnings,
+            vec![format!(
+                "Shadowed config ignored: {} (using {})",
+                shadowed.display(),
+                selected.display()
+            )]
+        );
     }
 }

@@ -1,5 +1,5 @@
 use crate::config::paths::{resolve_cache_dir, resolve_state_dir};
-use crate::config::schema::{load_effective_config, HarrietMode};
+use crate::config::schema::{diagnose, load_effective_config, HarrietMode, LogLevel};
 use crate::core::facts::{collect_facts, invalidate_facts_cache};
 use crate::core::ledger::{
     append_row, compile_open_state, default_schema_version, ledger_file_path, now_iso_utc,
@@ -33,6 +33,18 @@ fn failure_signature(cmd: Option<&str>, stderr: Option<&str>) -> Option<String> 
     h.update(stderr.unwrap_or("").as_bytes());
     let d = h.finalize();
     Some(format!("{:02x}{:02x}{:02x}{:02x}", d[0], d[1], d[2], d[3]))
+}
+
+/// Surface ledger write failures on stderr without failing closed or touching stdout.
+fn log_append_result(path: &Path, result: Result<(), String>) {
+    if let Err(e) = result {
+        diagnose!(
+            LogLevel::Error,
+            "ledger append failed ({}): {} (continuing)",
+            path.display(),
+            e
+        );
+    }
 }
 
 pub fn process_event(
@@ -84,23 +96,26 @@ pub fn process_event(
         };
         if !open_state.is_empty() {
             let bytes = open_state.len();
-            let _ = append_row(
+            log_append_result(
                 &ledger_path,
-                &LedgerRecord {
-                    schema_version: default_schema_version(),
-                    ts: now_iso_utc(),
-                    host: ev.host.clone(),
-                    session: ev.session.clone(),
-                    event: ev.event.clone(),
-                    rule_id: Some("open-state-restore".into()),
-                    band: "pass".into(),
-                    action: "inject_context".into(),
-                    bytes_injected: bytes,
-                    outcome: Some("pass".into()),
-                    signature: None,
-                    tool: ev.tool.clone(),
-                    observed_only: loaded.config.mode == HarrietMode::Observe,
-                },
+                append_row(
+                    &ledger_path,
+                    &LedgerRecord {
+                        schema_version: default_schema_version(),
+                        ts: now_iso_utc(),
+                        host: ev.host.clone(),
+                        session: ev.session.clone(),
+                        event: ev.event.clone(),
+                        rule_id: Some("open-state-restore".into()),
+                        band: "pass".into(),
+                        action: "inject_context".into(),
+                        bytes_injected: bytes,
+                        outcome: Some("pass".into()),
+                        signature: None,
+                        tool: ev.tool.clone(),
+                        observed_only: loaded.config.mode == HarrietMode::Observe,
+                    },
+                ),
             );
             return Ok(PolicyDecision {
                 band: Band::Nudge,
@@ -140,23 +155,26 @@ pub fn process_event(
             ),
             None => (None, None),
         };
-        let _ = append_row(
+        log_append_result(
             &ledger_path,
-            &LedgerRecord {
-                schema_version: default_schema_version(),
-                ts: now_iso_utc(),
-                host: ev.host.clone(),
-                session: ev.session.clone(),
-                event: ev.event.clone(),
-                rule_id: None,
-                band: "pass".into(),
-                action: "post_tool".into(),
-                bytes_injected: 0,
-                outcome,
-                signature: sig,
-                tool: ev.tool.clone(),
-                observed_only: loaded.config.mode == HarrietMode::Observe,
-            },
+            append_row(
+                &ledger_path,
+                &LedgerRecord {
+                    schema_version: default_schema_version(),
+                    ts: now_iso_utc(),
+                    host: ev.host.clone(),
+                    session: ev.session.clone(),
+                    event: ev.event.clone(),
+                    rule_id: None,
+                    band: "pass".into(),
+                    action: "post_tool".into(),
+                    bytes_injected: 0,
+                    outcome,
+                    signature: sig,
+                    tool: ev.tool.clone(),
+                    observed_only: loaded.config.mode == HarrietMode::Observe,
+                },
+            ),
         );
         return Ok(PolicyDecision {
             band: Band::Pass,
@@ -188,23 +206,26 @@ pub fn process_event(
     );
 
     if decision.actions.is_empty() {
-        let _ = append_row(
+        log_append_result(
             &ledger_path,
-            &LedgerRecord {
-                schema_version: default_schema_version(),
-                ts: now_iso_utc(),
-                host: ev.host.clone(),
-                session: ev.session.clone(),
-                event: ev.event.clone(),
-                rule_id: None,
-                band: "pass".into(),
-                action: "pass".into(),
-                bytes_injected: 0,
-                outcome: None,
-                signature: None,
-                tool: ev.tool.clone(),
-                observed_only: decision.observed_only,
-            },
+            append_row(
+                &ledger_path,
+                &LedgerRecord {
+                    schema_version: default_schema_version(),
+                    ts: now_iso_utc(),
+                    host: ev.host.clone(),
+                    session: ev.session.clone(),
+                    event: ev.event.clone(),
+                    rule_id: None,
+                    band: "pass".into(),
+                    action: "pass".into(),
+                    bytes_injected: 0,
+                    outcome: None,
+                    signature: None,
+                    tool: ev.tool.clone(),
+                    observed_only: decision.observed_only,
+                },
+            ),
         );
     } else {
         for act in &decision.actions {
@@ -230,30 +251,33 @@ pub fn process_event(
             } else {
                 0
             };
-            let _ = append_row(
+            log_append_result(
                 &ledger_path,
-                &LedgerRecord {
-                    schema_version: default_schema_version(),
-                    ts: now_iso_utc(),
-                    host: ev.host.clone(),
-                    session: ev.session.clone(),
-                    event: ev.event.clone(),
-                    rule_id: Some(act.rule_id.clone()),
-                    band: band_str.into(),
-                    action: action_str.into(),
-                    bytes_injected: bytes,
-                    outcome: Some(band_str.into()),
-                    signature: if matches!(
-                        act.action,
-                        RuleAction::InjectNudge | RuleAction::InjectContext
-                    ) {
-                        Some(nudge_facts_signature(&facts))
-                    } else {
-                        None
+                append_row(
+                    &ledger_path,
+                    &LedgerRecord {
+                        schema_version: default_schema_version(),
+                        ts: now_iso_utc(),
+                        host: ev.host.clone(),
+                        session: ev.session.clone(),
+                        event: ev.event.clone(),
+                        rule_id: Some(act.rule_id.clone()),
+                        band: band_str.into(),
+                        action: action_str.into(),
+                        bytes_injected: bytes,
+                        outcome: Some(band_str.into()),
+                        signature: if matches!(
+                            act.action,
+                            RuleAction::InjectNudge | RuleAction::InjectContext
+                        ) {
+                            Some(nudge_facts_signature(&facts))
+                        } else {
+                            None
+                        },
+                        tool: ev.tool.clone(),
+                        observed_only: decision.observed_only,
                     },
-                    tool: ev.tool.clone(),
-                    observed_only: decision.observed_only,
-                },
+                ),
             );
         }
     }
