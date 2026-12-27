@@ -1092,7 +1092,10 @@ fn e2e_install_uninstall_explain_and_log_filters_prune() {
             vec!["uninstall", "--host", "pi", "--target", shim_link_str],
         ] {
             let out = run_harriet(home.path(), repo.path(), &args, None);
-            assert!(!out.status.success(), "expected symlink refusal for {args:?}");
+            assert!(
+                !out.status.success(),
+                "expected symlink refusal for {args:?}"
+            );
             assert!(
                 String::from_utf8_lossy(&out.stderr).contains("Refusing to use symlinked target"),
                 "unexpected stderr: {}",
@@ -1119,7 +1122,10 @@ fn e2e_install_uninstall_explain_and_log_filters_prune() {
             vec!["uninstall", "--host", "codex", "--target", hooks_link_str],
         ] {
             let out = run_harriet(home.path(), repo.path(), &args, None);
-            assert!(!out.status.success(), "expected symlink refusal for {args:?}");
+            assert!(
+                !out.status.success(),
+                "expected symlink refusal for {args:?}"
+            );
             assert!(
                 String::from_utf8_lossy(&out.stderr).contains("Refusing to use symlinked target"),
                 "unexpected stderr: {}",
