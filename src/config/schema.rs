@@ -170,15 +170,37 @@ pub fn merge_rules(base: Vec<Rule>, overlay: Vec<Rule>) -> Vec<Rule> {
     out
 }
 
+fn parse_mode_env(mode_env: Option<&str>) -> Result<Option<HarrietMode>, String> {
+    let Some(raw) = mode_env else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "observe" => Ok(Some(HarrietMode::Observe)),
+        "enforce" => Ok(None),
+        _ => Err(format!(
+            "Unknown HARRIET_MODE `{}` (valid: enforce, observe)",
+            trimmed
+        )),
+    }
+}
+
 pub fn load_effective_config(cwd: &Path, home: &Path) -> Result<LoadedConfig, String> {
+    load_effective_config_with_mode_env(cwd, home, std::env::var("HARRIET_MODE").ok().as_deref())
+}
+
+fn load_effective_config_with_mode_env(
+    cwd: &Path,
+    home: &Path,
+    mode_env: Option<&str>,
+) -> Result<LoadedConfig, String> {
+    let env_observe = parse_mode_env(mode_env)?;
     let mut cfg = HarrietConfig::default();
     let mut sources = Vec::new();
     let warnings = Vec::new();
 
-    if let Ok(mode_env) = std::env::var("HARRIET_MODE") {
-        if mode_env.trim().eq_ignore_ascii_case("observe") {
-            cfg.mode = HarrietMode::Observe;
-        }
+    if let Some(mode) = env_observe {
+        cfg.mode = mode;
     }
 
     // Load first existing global config
@@ -208,10 +230,8 @@ pub fn load_effective_config(cwd: &Path, home: &Path) -> Result<LoadedConfig, St
     }
 
     // Re-apply HARRIET_MODE=observe override at highest precedence
-    if let Ok(mode_env) = std::env::var("HARRIET_MODE") {
-        if mode_env.trim().eq_ignore_ascii_case("observe") {
-            cfg.mode = HarrietMode::Observe;
-        }
+    if let Some(mode) = env_observe {
+        cfg.mode = mode;
     }
 
     let preset_rules = resolve_preset_rules(&cfg.extends)?;
@@ -329,5 +349,69 @@ rules:
                 err
             );
         }
+    }
+
+    #[test]
+    fn rejects_unknown_harriet_mode_with_diagnostic() {
+        let tmp = tempdir().unwrap();
+        let err =
+            load_effective_config_with_mode_env(tmp.path(), tmp.path(), Some("bogus")).unwrap_err();
+        assert!(
+            err.contains("Unknown HARRIET_MODE `bogus` (valid: enforce, observe)"),
+            "unexpected error: {}",
+            err
+        );
+        assert_eq!(parse_mode_env(None).unwrap(), None);
+        assert_eq!(parse_mode_env(Some(" Enforce ")).unwrap(), None);
+        assert_eq!(
+            parse_mode_env(Some("OBSERVE")).unwrap(),
+            Some(HarrietMode::Observe)
+        );
+    }
+
+    #[test]
+    fn mode_precedence_explicit_config_and_env_observe() {
+        let tmp = tempdir().unwrap();
+        let cfg = tmp.path().join(".harriet.yaml");
+
+        assert_eq!(
+            load_effective_config_with_mode_env(tmp.path(), tmp.path(), None)
+                .unwrap()
+                .config
+                .mode,
+            HarrietMode::Enforce
+        );
+        assert_eq!(
+            load_effective_config_with_mode_env(tmp.path(), tmp.path(), Some("observe"))
+                .unwrap()
+                .config
+                .mode,
+            HarrietMode::Observe
+        );
+
+        fs::write(&cfg, "version: 1\nmode: observe\n").unwrap();
+        assert_eq!(
+            load_effective_config_with_mode_env(tmp.path(), tmp.path(), None)
+                .unwrap()
+                .config
+                .mode,
+            HarrietMode::Observe
+        );
+        assert_eq!(
+            load_effective_config_with_mode_env(tmp.path(), tmp.path(), Some("enforce"))
+                .unwrap()
+                .config
+                .mode,
+            HarrietMode::Observe
+        );
+
+        fs::write(&cfg, "version: 1\nmode: enforce\n").unwrap();
+        assert_eq!(
+            load_effective_config_with_mode_env(tmp.path(), tmp.path(), Some("observe"))
+                .unwrap()
+                .config
+                .mode,
+            HarrietMode::Observe
+        );
     }
 }

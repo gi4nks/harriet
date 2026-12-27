@@ -1024,3 +1024,82 @@ fn e2e_repo_config_doctor_reports_active_preset_rules() {
     assert!(rules_out.contains("deny-destructive-shell"), "{rules_out}");
     assert!(rules_out.contains("loop-break"), "{rules_out}");
 }
+
+#[test]
+fn e2e_unknown_harriet_mode_diagnoses_and_fails_open() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+    let payload =
+        r#"{"session_id":"mode-1","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}"#;
+
+    let mut child = Command::new(harriet_bin())
+        .args(["on", "--host", "claude-code", "PreToolUse"])
+        .current_dir(repo.path())
+        .env("HOME", home.path())
+        .env("HARRIET_STATE_DIR", home.path().join("ledger"))
+        .env("HARRIET_CACHE_DIR", home.path().join("cache"))
+        .env("HARRIET_MODE", "bogus")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    let bad = child.wait_with_output().unwrap();
+    assert!(bad.status.success());
+    assert_eq!(stdout_str(&bad).trim(), "{}");
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("Unknown HARRIET_MODE `bogus` (valid: enforce, observe)"),
+        "unexpected stderr: {stderr}"
+    );
+
+    // Valid HARRIET_MODE=observe still downgrades blocks to pass.
+    let observed = Command::new(harriet_bin())
+        .args([
+            "eval",
+            "--tool",
+            "Bash",
+            "--args",
+            "git push --force origin main",
+        ])
+        .current_dir(repo.path())
+        .env("HOME", home.path())
+        .env("HARRIET_STATE_DIR", home.path().join("ledger"))
+        .env("HARRIET_MODE", "observe")
+        .output()
+        .unwrap();
+    assert!(observed.status.success());
+    let v: Value = serde_json::from_str(&stdout_str(&observed)).unwrap();
+    assert_eq!(v["decision"], "pass");
+
+    // Explicit config mode wins over HARRIET_MODE=enforce.
+    fs::write(
+        repo.path().join(".harriet.yaml"),
+        "version: 1\nmode: observe\n",
+    )
+    .unwrap();
+    let enforced = Command::new(harriet_bin())
+        .args([
+            "eval",
+            "--tool",
+            "Bash",
+            "--args",
+            "git push --force origin main",
+        ])
+        .current_dir(repo.path())
+        .env("HOME", home.path())
+        .env("HARRIET_STATE_DIR", home.path().join("ledger"))
+        .env("HARRIET_MODE", "enforce")
+        .output()
+        .unwrap();
+    assert!(enforced.status.success());
+    let v_enforced: Value = serde_json::from_str(&stdout_str(&enforced)).unwrap();
+    assert_eq!(v_enforced["decision"], "pass");
+}
