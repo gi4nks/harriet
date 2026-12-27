@@ -8,6 +8,13 @@ All notable changes to Harriet are documented here. This project follows
 
 ## [1.0.1] (2026-12-24)
 
+### Highlights
+
+* **Explainability and audit trail**: `harriet explain` / `harriet eval --explain` now report all 17 condition fields, and ledger rows carry `schema_version` and `observed_only` so observe-mode matches are distinguishable.
+* **Unbypassable safety**: every `safety` preset rule and `loop-break` deny even under `bypassPermissions`; open-state restoration on `SessionStart`/`PostCompact` is bounded, UTF-8-safe, observe-aware, and audited.
+* **Bounded hot-path performance**: configurable Git subprocess timeout (`gitTimeoutMs`), bounded compiled-regex cache, bounded per-event ledger scan (`ledgerScanMaxRows`), optional automatic shard pruning (`autoPruneDays`), and TTL/`ledger_len`-gated Git facts caching.
+* **Safe installer and strict config**: atomic hook/shim writes with ownership markers and `--force` opt-in, fail-closed config resolution with fail-open hook output, and corrected documentation, ADRs, and examples.
+
 * 3421288 chore(flow): complete remaining changes
 * 3461d55 feat(flow): T5 — Write `docs/adr/0012-harriet-performance-boundaries.md` in English with standard ADR sections documenting deliberate performance and consistency boundaries: bounded per-event ledger scan (`read_recent_rows` with `ledger_scan_max_rows`) plus configurable `auto_prune_days`, eventual Git fact consistency under TTL/ledger-length cache invalidation, cached compiled regexes, and `gate_rewrite` `updatedInput` limited to `command`; add ADR-0012 to the `CONTEXT.md` ADR index under 100 lines.
 * e8866f2 feat(flow): T4 — Fix `docs/handbook.md` and `README.md` to match code: facts cache invalidation (TTL `limits.factsCacheTtlMs` / `ledger_len` change / `PostToolUse` `invalidate_facts_cache`, not `.git/index`/`.git/HEAD` mtime), `require_clarify` as `Band::Block` with no nudge byte budget, `harriet test` expectation fields (`expect_band`, `expect_rule`, `expect_rewrite`), and all 5 install hosts (`claude-code`, `codex`, `antigravity`, `opencode`, `pi`) including shim safety.

@@ -1,4 +1,5 @@
 {
+  "_note": "An illustrative hook layout, not installer-generated output; run `harriet install --host claude-code` for the canonical configuration.",
   "hooks": {
     "SessionStart": [
       {

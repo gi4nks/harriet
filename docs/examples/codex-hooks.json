@@ -1,5 +1,5 @@
 {
-  "description": "Harriet deterministic routing around every Codex CLI turn. Merge with existing hooks.",
+  "description": "An illustrative hook layout (not installer-generated output): Harriet deterministic routing around every Codex CLI turn. Merge with existing hooks; run `harriet install --host codex` for the canonical configuration.",
   "hooks": {
     "SessionStart": [
       {

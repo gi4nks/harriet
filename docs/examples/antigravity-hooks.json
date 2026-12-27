@@ -1,4 +1,5 @@
 {
+  "_note": "An illustrative hook layout, not installer-generated output; `harriet install --host antigravity` writes a separate top-level \"harriet\" key instead.",
   "hooks": {
     "SessionStart": [
       { "type": "command", "command": "harriet on --host antigravity SessionStart" }

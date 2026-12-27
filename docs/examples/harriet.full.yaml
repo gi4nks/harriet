@@ -41,6 +41,8 @@ limits:
   nudgeBudgetBytes: 500
   gitTimeoutMs: 1000
   factsCacheTtlMs: 3000
+  ledgerScanMaxRows: 5000       # max newest ledger rows scanned per hook event (0 -> none)
+  autoPruneDays: 0              # 0 = disabled; otherwise prune whole day shards older than N days
 
 # Optional custom storage overrides (defaults follow XDG Base Directory spec)
 # storage:
