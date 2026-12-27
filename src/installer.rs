@@ -32,6 +32,7 @@ fn write_atomic(target: &Path, contents: &str) -> Result<(), String> {
         std::process::id(),
         WRITE_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
+    let mut renamed = false;
     let result = (|| {
         let mut file = OpenOptions::new()
             .write(true)
@@ -43,9 +44,18 @@ fn write_atomic(target: &Path, contents: &str) -> Result<(), String> {
         file.sync_all()
             .map_err(|e| format!("Failed syncing temp file: {}", e))?;
         fs::rename(&tmp, target)
-            .map_err(|e| format!("Failed replacing `{}`: {}", target.display(), e))
+            .map_err(|e| format!("Failed replacing `{}`: {}", target.display(), e))?;
+        renamed = true;
+        #[cfg(unix)]
+        {
+            let dir = fs::File::open(parent)
+                .map_err(|e| format!("Failed opening dir `{}`: {}", parent.display(), e))?;
+            dir.sync_all()
+                .map_err(|e| format!("Failed syncing dir `{}`: {}", parent.display(), e))?;
+        }
+        Ok(())
     })();
-    if result.is_err() {
+    if result.is_err() && !renamed {
         let _ = fs::remove_file(&tmp);
     }
     result
@@ -54,6 +64,19 @@ fn write_atomic(target: &Path, contents: &str) -> Result<(), String> {
 fn write_json_atomic(target: &Path, root: &Value) -> Result<(), String> {
     let encoded = serde_json::to_string_pretty(root).map_err(|e| e.to_string())?;
     write_atomic(target, &format!("{}\n", encoded))
+}
+
+/// Refuse symlinked targets so dotfile-managed symlinks are never followed or replaced.
+fn refuse_symlink_target(target: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(target) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "Refusing to use symlinked target `{}`: write to the real file instead",
+            target.display()
+        )),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Failed inspecting `{}`: {}", target.display(), e)),
+    }
 }
 
 fn is_harriet_command(cmd: &str) -> bool {
@@ -133,6 +156,7 @@ pub fn install_host_hooks(
         Some(p) => p.to_path_buf(),
         None => default_hook_target(host, cwd, home)?,
     };
+    refuse_symlink_target(&target)?;
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed creating dir: {}", e))?;
     }
@@ -236,6 +260,7 @@ pub fn uninstall_host_hooks(
         Some(p) => p.to_path_buf(),
         None => default_hook_target(host, cwd, home)?,
     };
+    refuse_symlink_target(&target)?;
     if !target.exists() {
         return Ok(target);
     }
@@ -401,5 +426,99 @@ mod tests {
         let after_uninstall = fs::read_to_string(&hooks_file).unwrap();
         uninstall_host_hooks("codex", tmp.path(), tmp.path(), Some(&hooks_file)).unwrap();
         assert_eq!(fs::read_to_string(&hooks_file).unwrap(), after_uninstall);
+    }
+
+    #[test]
+    fn write_atomic_cleans_up_temp_on_error() {
+        let tmp = tempdir().unwrap();
+        let target = tmp.path().join("dir");
+        fs::create_dir(&target).unwrap();
+
+        let err = write_atomic(&target, "content").unwrap_err();
+        assert!(err.contains("Failed replacing"), "{}", err);
+
+        let entries: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["dir".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_targets_are_refused_without_leaving_temps() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempdir().unwrap();
+
+        let real_shim = tmp.path().join("dotfiles-harriet.ts");
+        let shim_link = tmp.path().join("harriet.ts");
+        fs::write(
+            &real_shim,
+            format!(
+                "{}\nexport function runHarriet() {{ return {{}}; }}\n",
+                SHIM_MARKER
+            ),
+        )
+        .unwrap();
+        symlink(&real_shim, &shim_link).unwrap();
+        let shim_before = fs::read_to_string(&real_shim).unwrap();
+
+        let err = install_host_hooks("opencode", tmp.path(), tmp.path(), Some(&shim_link), false)
+            .unwrap_err();
+        assert!(err.contains("symlink"), "{}", err);
+        let err = install_host_hooks("opencode", tmp.path(), tmp.path(), Some(&shim_link), true)
+            .unwrap_err();
+        assert!(err.contains("symlink"), "{}", err);
+        let err =
+            uninstall_host_hooks("opencode", tmp.path(), tmp.path(), Some(&shim_link)).unwrap_err();
+        assert!(err.contains("symlink"), "{}", err);
+        assert!(fs::symlink_metadata(&shim_link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&real_shim).unwrap(), shim_before);
+
+        let real_hooks = tmp.path().join("dotfiles-hooks.json");
+        let hooks_link = tmp.path().join("hooks.json");
+        let hooks_before =
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"user.sh"}]}]}}"#;
+        fs::write(&real_hooks, hooks_before).unwrap();
+        symlink(&real_hooks, &hooks_link).unwrap();
+
+        let err = install_host_hooks("codex", tmp.path(), tmp.path(), Some(&hooks_link), false)
+            .unwrap_err();
+        assert!(err.contains("symlink"), "{}", err);
+        let err =
+            uninstall_host_hooks("codex", tmp.path(), tmp.path(), Some(&hooks_link)).unwrap_err();
+        assert!(err.contains("symlink"), "{}", err);
+        assert!(fs::symlink_metadata(&hooks_link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&real_hooks).unwrap(), hooks_before);
+
+        let dangling = tmp.path().join("dangling.json");
+        symlink(tmp.path().join("missing.json"), &dangling).unwrap();
+        let err = install_host_hooks("codex", tmp.path(), tmp.path(), Some(&dangling), false)
+            .unwrap_err();
+        assert!(err.contains("symlink"), "{}", err);
+        let err =
+            uninstall_host_hooks("codex", tmp.path(), tmp.path(), Some(&dangling)).unwrap_err();
+        assert!(err.contains("symlink"), "{}", err);
+        assert!(fs::symlink_metadata(&dangling)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        let entries: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !entries.iter().any(|e| e.ends_with(".tmp")),
+            "{:?}",
+            entries
+        );
     }
 }
